@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Activity, Plus, RefreshCw, ShieldCheck, Unplug, Wifi } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Activity, MapPin, PlayCircle, Plus, RefreshCw, ShieldCheck, Unplug, Wifi } from 'lucide-react';
 import type {
   ActiveSession,
   HotspotSite,
@@ -10,6 +10,7 @@ import type {
   Voucher,
 } from '../types/mukleinifi';
 import { formatRelativeTime } from '../utils/formatters';
+import { SegmentedTabs } from './shared/TableShell';
 
 interface RoutersViewProps {
   tenantId: string;
@@ -30,6 +31,13 @@ interface RoutersViewProps {
     nasIdentifier: string;
     isTestSimulator: boolean;
   }) => void;
+  onAddSite: (input: {
+    tenantId: string;
+    name: string;
+    location: string;
+    portalTitle: string;
+    supportPhone: string;
+  }) => void;
   onTestConnectivity: (routerId: string, forceOnline?: boolean) => Promise<{ ok: boolean; error?: string }>;
   onSyncVouchers: (routerId: string) => Promise<{ ok: boolean; syncedCount: number }>;
   onDisconnectSession: (sessionId: string) => void;
@@ -44,12 +52,15 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
   routerEvents,
   radiusLogs,
   onRegisterRouter,
+  onAddSite,
   onTestConnectivity,
   onSyncVouchers,
   onDisconnectSession,
 }) => {
-  const [activeTab, setActiveTab] = useState<'fleet' | 'sessions' | 'radius' | 'events'>('fleet');
+  const [activeTab, setActiveTab] = useState<'all' | 'online' | 'offline' | 'sessions' | 'radius' | 'events'>('all');
   const [showAddForm, setShowAddForm] = useState(false);
+  const [showSiteForm, setShowSiteForm] = useState(false);
+  const [showTutorial, setShowTutorial] = useState(false);
   const [busyRouterId, setBusyRouterId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -62,6 +73,16 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
   const [integrationMode, setIntegrationMode] = useState<RouterIntegrationMode>('Hybrid');
   const [nasIdentifier, setNasIdentifier] = useState('');
   const [isTestSimulator, setIsTestSimulator] = useState(true);
+
+  const [newSiteName, setNewSiteName] = useState('');
+  const [newSiteLocation, setNewSiteLocation] = useState('');
+  const [newSitePhone, setNewSitePhone] = useState('+256 772 000 000');
+
+  const onlineRouters = useMemo(() => routers.filter((r) => r.status === 'Online'), [routers]);
+  const offlineRouters = useMemo(() => routers.filter((r) => r.status !== 'Online'), [routers]);
+
+  const visibleRouters =
+    activeTab === 'online' ? onlineRouters : activeTab === 'offline' ? offlineRouters : routers;
 
   const handleAddRouter = (e: React.FormEvent) => {
     e.preventDefault();
@@ -84,7 +105,23 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
     setApiPassword('');
     setNasIdentifier('');
     setShowAddForm(false);
-    setFeedback({ type: 'ok', text: `Router "${name}" registered with encrypted credentials. Run connectivity test to verify.` });
+    setFeedback({ type: 'ok', text: `Router "${name}" linked with encrypted credentials. Run connectivity test to verify.` });
+  };
+
+  const handleCreateSite = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSiteName.trim()) return;
+    onAddSite({
+      tenantId,
+      name: newSiteName.trim(),
+      location: newSiteLocation.trim() || 'Kampala, Uganda',
+      portalTitle: `${newSiteName.trim()} Wi-Fi`,
+      supportPhone: newSitePhone.trim(),
+    });
+    setNewSiteName('');
+    setNewSiteLocation('');
+    setShowSiteForm(false);
+    setFeedback({ type: 'ok', text: 'Hotspot site created and ready for MikroTik assignment.' });
   };
 
   const handleTest = async (router: MikroTikRouter, forceOnline = false) => {
@@ -105,10 +142,7 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
     const res = await onSyncVouchers(router.id);
     setBusyRouterId(null);
     if (res.ok) {
-      setFeedback({
-        type: 'ok',
-        text: `Synchronized ${res.syncedCount} pending vouchers to ${router.name}.`,
-      });
+      setFeedback({ type: 'ok', text: `Synchronized ${res.syncedCount} pending vouchers to ${router.name}.` });
     }
   };
 
@@ -116,23 +150,107 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            MikroTik Routers &amp; FreeRADIUS
-          </h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">MikroTik</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Manage RouterOS API connections, NAS RADIUS clients, voucher sync, and live hotspot sessions
+            Link RouterOS API &amp; FreeRADIUS NAS devices, monitor live hotspot sessions, and sync voucher tables
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowAddForm((prev) => !prev)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 whitespace-nowrap shrink-0"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>{showAddForm ? 'Close Form' : 'Register MikroTik Router'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowTutorial((p) => !p)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <PlayCircle className="h-3.5 w-3.5 text-teal-600" />
+            <span>Watch Tutorial</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowSiteForm((p) => !p);
+              setShowAddForm(false);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <MapPin className="h-3.5 w-3.5" />
+            <span>Add New Site</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowAddForm((prev) => !prev);
+              setShowSiteForm(false);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{showAddForm ? 'Close Form' : 'Link a MikroTik'}</span>
+          </button>
+        </div>
       </div>
+
+      {showTutorial && (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-slate-900">MikroTik RouterOS &amp; WireGuard Provisioning Guide</h2>
+            <button type="button" onClick={() => setShowTutorial(false)} className="text-xs text-slate-500 hover:text-slate-900">
+              Close
+            </button>
+          </div>
+          <ol className="list-decimal pl-5 space-y-1.5 text-xs text-slate-600">
+            <li>Open Winbox on your MikroTik RouterBoard and enable the API service (<span className="font-mono">/ip service enable api</span>, port <span className="font-mono">8728</span>).</li>
+            <li>Create a dedicated API user (<span className="font-mono">mukleinifi-api</span>) with full hotspot &amp; RADIUS permissions.</li>
+            <li>Copy your WireGuard tunnel or public IP below and click <strong>Link a MikroTik</strong>, then run <strong>Test Connectivity</strong>.</li>
+          </ol>
+        </div>
+      )}
+
+      {showSiteForm && (
+        <form onSubmit={handleCreateSite} className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+          <h2 className="text-base font-semibold text-slate-900">Add New Hotspot Site</h2>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Site Name</label>
+              <input
+                type="text"
+                required
+                value={newSiteName}
+                onChange={(e) => setNewSiteName(e.target.value)}
+                placeholder="e.g. Kira Road Hostel Zone"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Location / Area</label>
+              <input
+                type="text"
+                value={newSiteLocation}
+                onChange={(e) => setNewSiteLocation(e.target.value)}
+                placeholder="Kampala, Uganda"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Support Phone</label>
+              <input
+                type="text"
+                value={newSitePhone}
+                onChange={(e) => setNewSitePhone(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowSiteForm(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700">
+              Cancel
+            </button>
+            <button type="submit" className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white">
+              Save Hotspot Site
+            </button>
+          </div>
+        </form>
+      )}
 
       {feedback && (
         <div
@@ -154,13 +272,10 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
       )}
 
       {showAddForm && (
-        <form
-          onSubmit={handleAddRouter}
-          className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
-        >
+        <form onSubmit={handleAddRouter} className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Register MikroTik Router</h2>
+              <h2 className="text-base font-semibold text-slate-900">Link a MikroTik Router</h2>
               <p className="text-xs text-slate-500">
                 RouterOS API credentials and RADIUS shared secrets are stored encrypted
               </p>
@@ -185,7 +300,7 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Hotspot Location</label>
               <select
-                value={siteId}
+                value={siteId || sites[0]?.id || ''}
                 onChange={(e) => setSiteId(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-teal-600 focus:outline-none"
               >
@@ -214,7 +329,6 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                 type="text"
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
-                placeholder="192.168.88.1"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -287,32 +401,22 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
         </form>
       )}
 
-      {/* Sub-navigation tabs */}
-      <div className="inline-flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
-        {(
-          [
-            ['fleet', `Routers (${routers.length})`],
-            ['sessions', `Active Sessions (${sessions.length})`],
-            ['radius', `FreeRADIUS Accounting (${radiusLogs.length})`],
-            ['events', `Sync & Event Log (${routerEvents.length})`],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setActiveTab(key)}
-            className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-              activeTab === key ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <SegmentedTabs
+        activeTab={activeTab}
+        onChange={(id) => setActiveTab(id as typeof activeTab)}
+        tabs={[
+          { id: 'all', label: 'All', count: routers.length },
+          { id: 'online', label: 'Online', count: onlineRouters.length },
+          { id: 'offline', label: 'Offline', count: offlineRouters.length },
+          { id: 'sessions', label: 'Active Sessions', count: sessions.length },
+          { id: 'radius', label: 'FreeRADIUS Accounting', count: radiusLogs.length },
+          { id: 'events', label: 'Sync & Event Log', count: routerEvents.length },
+        ]}
+      />
 
-      {activeTab === 'fleet' && (
+      {(activeTab === 'all' || activeTab === 'online' || activeTab === 'offline') && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {routers.map((router) => {
+          {visibleRouters.map((router) => {
             const site = sites.find((s) => s.id === router.siteId);
             const pendingCount = vouchers.filter(
               (v) => v.routerId === router.id && !v.syncedToMikrotik && v.status !== 'Revoked',
@@ -325,9 +429,7 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                 <div>
                   <div className="flex items-start justify-between gap-4">
                     <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-base font-semibold text-slate-900">{router.name}</h3>
-                      </div>
+                      <h3 className="text-base font-semibold text-slate-900">{router.name}</h3>
                       <p className="mt-0.5 text-xs text-slate-500">
                         {site?.name || 'Primary Zone'} · {router.integrationMode}
                       </p>
@@ -401,9 +503,7 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    <span>
-                      Sync Vouchers{pendingCount > 0 ? ` (${pendingCount})` : ''}
-                    </span>
+                    <span>Sync Vouchers{pendingCount > 0 ? ` (${pendingCount})` : ''}</span>
                   </button>
                 </div>
               </div>

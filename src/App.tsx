@@ -1,54 +1,76 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BarChart3,
   Building2,
-  CreditCard,
-  Globe,
-  LayoutDashboard,
+  ChevronDown,
+  Cloud,
+  Eye,
+  EyeOff,
+  Headphones,
+  LifeBuoy,
   Menu,
-  Package,
+  MessageCircle,
+  Phone,
   Router,
+  Search,
   Settings,
+  ShieldCheck,
   Ticket,
-  Users,
   X,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
+import {
+  BillingSubscriptionView,
+  InvoicesReceiptsView,
+  SubscriptionPaymentHistoryView,
+} from './components/BillingModuleViews';
 import { CaptivePortalView } from './components/CaptivePortalView';
+import {
+  AdvertisementsView,
+  CampaignsView,
+  MessagesView,
+  TicketsView,
+} from './components/CommunicationModuleViews';
 import { CustomersView } from './components/CustomersView';
 import { DashboardView } from './components/DashboardView';
+import {
+  AccessPointsView,
+  EquipmentView,
+  LoadBalancingView,
+} from './components/DevicesModuleViews';
+import {
+  ExpensesView,
+  FinancialAnalyticsView,
+  ReferralsView,
+  RevenueHistoryView,
+  SaccoSavingsView,
+  VoucherAgentsView,
+  WithdrawalsView,
+} from './components/FinanceModuleViews';
 import { PackagesView } from './components/PackagesView';
 import { PaymentsView } from './components/PaymentsView';
 import { ReportsView } from './components/ReportsView';
 import { RoutersView } from './components/RoutersView';
-import { SettingsAndAdminView } from './components/SettingsAndAdminView';
+import { SettingsAndAdminView, type SettingsTabId } from './components/SettingsAndAdminView';
+import { Sidebar } from './components/Sidebar';
+import { AccessRolesView, SystemUsersView } from './components/SystemAccessViews';
+import {
+  ActiveUsersView,
+  BlockedDevicesView,
+  CustomerAnalyticsView,
+  ExpiredUsersView,
+  FeedbackView,
+  IpBindingsView,
+  LeadsView,
+  LoyaltyPointsView,
+  PppoeUsersView,
+} from './components/UsersModuleViews';
 import { VouchersView } from './components/VouchersView';
+import { MENU } from './config/sidebarMenu';
+import { PrivacyProvider, usePrivacy } from './context/PrivacyContext';
+import { createDefaultTenantSettings } from './data/seedData';
 import { useMukleinifiStore } from './store/useMukleinifiStore';
 
-type NavKey =
-  | 'dashboard'
-  | 'routers'
-  | 'packages'
-  | 'vouchers'
-  | 'customers'
-  | 'payments'
-  | 'reports'
-  | 'portal'
-  | 'settings';
-
-const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: typeof LayoutDashboard }> = [
-  { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { key: 'routers', label: 'MikroTik & RADIUS', icon: Router },
-  { key: 'packages', label: 'Internet Packages', icon: Package },
-  { key: 'vouchers', label: 'Vouchers', icon: Ticket },
-  { key: 'customers', label: 'Customers', icon: Users },
-  { key: 'payments', label: 'Payments', icon: CreditCard },
-  { key: 'reports', label: 'Reports', icon: BarChart3 },
-  { key: 'portal', label: 'Captive Portal', icon: Globe },
-  { key: 'settings', label: 'Settings & Admin', icon: Settings },
-];
-
-export default function App() {
+function AppShell() {
   const {
     store,
     currentUser,
@@ -68,24 +90,107 @@ export default function App() {
     updatePackage,
     deletePackage,
     generateVoucherBatch,
+    assignVouchersToAgent,
     updateVoucherStatus,
     registerCustomer,
+    updateCustomerStatus,
     recordPaymentAndLinkVoucher,
     verifyPendingPayment,
     captivePortalLogin,
+    createIpBinding,
+    deleteIpBinding,
+    createPppoeUser,
+    updatePppoeUser,
+    refreshPppoeStatuses,
+    blockDevice,
+    unblockDevice,
+    adjustLoyaltyPoints,
+    submitFeedback,
+    toggleFeedbackReviewed,
+    addLead,
+    updateLeadStatus,
+    addExpense,
+    deleteExpense,
+    createVoucherAgent,
+    recordAgentSettlement,
+    requestWithdrawal,
+    connectSacco,
+    addSaccoInstruction,
+    addSaccoDestination,
+    transferToSacco,
+    withdrawReferralEarnings,
+    addAccessPoint,
+    deleteAccessPoint,
+    addEquipment,
+    deleteEquipment,
+    addLoadBalancingRule,
+    toggleLoadBalancingRule,
+    addAdvertisement,
+    toggleAdvertisement,
+    sendMessage,
+    createCampaign,
+    createTicket,
+    updateTicketStatus,
+    paySubscription,
+    logReportDownload,
+    updateTenantSettings,
+    updateAccessRolePermissions,
     addHotspotSite,
     addStaffMember,
+    updateStaffMember,
     updateTenantSubscription,
     resetDemoData,
   } = useMukleinifiStore();
 
-  const [activeNav, setActiveNav] = useState<NavKey>('dashboard');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { hideAmounts, toggleHideAmounts } = usePrivacy();
+
+  const [activeId, setActiveId] = useState<string>('dashboard');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId | undefined>(undefined);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+
+  // Header controls state
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
+  const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
+  const headerRightRef = useRef<HTMLDivElement>(null);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSearchFocused(false);
+        setSupportOpen(false);
+        setAvatarMenuOpen(false);
+      }
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (searchContainerRef.current && !searchContainerRef.current.contains(target)) {
+        setSearchFocused(false);
+      }
+      if (headerRightRef.current && !headerRightRef.current.contains(target)) {
+        setSupportOpen(false);
+        setAvatarMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onPointerDown);
+    };
+  }, []);
 
   const activeTenant = useMemo(
     () => store.tenants.find((t) => t.id === currentUser.tenantId) || store.tenants[0],
     [currentUser.tenantId, store.tenants],
+  );
+
+  const activeSettings = useMemo(
+    () => store.tenantSettings[activeTenant.id] || createDefaultTenantSettings(activeTenant),
+    [activeTenant, store.tenantSettings],
   );
 
   // Strict multi-tenant isolation for active workspace
@@ -133,55 +238,268 @@ export default function App() {
     () => store.staff.filter((s) => s.tenantId === activeTenant.id),
     [activeTenant.id, store.staff],
   );
+  const tenantIpBindings = useMemo(
+    () => store.ipBindings.filter((b) => b.tenantId === activeTenant.id),
+    [activeTenant.id, store.ipBindings],
+  );
+  const tenantPppoeUsers = useMemo(
+    () => store.pppoeUsers.filter((u) => u.tenantId === activeTenant.id),
+    [activeTenant.id, store.pppoeUsers],
+  );
+  const tenantBlockedDevices = useMemo(
+    () => store.blockedDevices.filter((d) => d.tenantId === activeTenant.id),
+    [activeTenant.id, store.blockedDevices],
+  );
+  const tenantLoyaltyTx = useMemo(
+    () => store.loyaltyTransactions.filter((t) => t.tenantId === activeTenant.id),
+    [activeTenant.id, store.loyaltyTransactions],
+  );
+  const tenantFeedbacks = useMemo(
+    () => store.feedbacks.filter((f) => f.tenantId === activeTenant.id),
+    [activeTenant.id, store.feedbacks],
+  );
+  const tenantLeads = useMemo(
+    () => store.leads.filter((l) => l.tenantId === activeTenant.id),
+    [activeTenant.id, store.leads],
+  );
+  const tenantExpenses = useMemo(
+    () => store.expenses.filter((e) => e.tenantId === activeTenant.id),
+    [activeTenant.id, store.expenses],
+  );
+  const tenantAgents = useMemo(
+    () => store.voucherAgents.filter((a) => a.tenantId === activeTenant.id),
+    [activeTenant.id, store.voucherAgents],
+  );
+  const tenantWithdrawals = useMemo(
+    () => store.withdrawals.filter((w) => w.tenantId === activeTenant.id),
+    [activeTenant.id, store.withdrawals],
+  );
+  const tenantReferrals = useMemo(
+    () => store.referrals.filter((r) => r.tenantId === activeTenant.id),
+    [activeTenant.id, store.referrals],
+  );
+  const tenantReferralWithdrawals = useMemo(
+    () => store.referralWithdrawals.filter((w) => w.tenantId === activeTenant.id),
+    [activeTenant.id, store.referralWithdrawals],
+  );
+  const tenantAccessPoints = useMemo(
+    () => store.accessPoints.filter((ap) => ap.tenantId === activeTenant.id),
+    [activeTenant.id, store.accessPoints],
+  );
+  const tenantEquipment = useMemo(
+    () => store.equipment.filter((eq) => eq.tenantId === activeTenant.id),
+    [activeTenant.id, store.equipment],
+  );
+  const tenantLoadBalancing = useMemo(
+    () => store.loadBalancingRules.filter((r) => r.tenantId === activeTenant.id),
+    [activeTenant.id, store.loadBalancingRules],
+  );
+  const tenantAds = useMemo(
+    () => store.advertisements.filter((a) => a.tenantId === activeTenant.id),
+    [activeTenant.id, store.advertisements],
+  );
+  const tenantMessages = useMemo(
+    () => store.messages.filter((m) => m.tenantId === activeTenant.id),
+    [activeTenant.id, store.messages],
+  );
+  const tenantCampaigns = useMemo(
+    () => store.campaigns.filter((c) => c.tenantId === activeTenant.id),
+    [activeTenant.id, store.campaigns],
+  );
+  const tenantTickets = useMemo(
+    () => store.tickets.filter((t) => t.tenantId === activeTenant.id),
+    [activeTenant.id, store.tickets],
+  );
+  const tenantSubPayments = useMemo(
+    () => store.subscriptionPayments.filter((p) => p.tenantId === activeTenant.id),
+    [activeTenant.id, store.subscriptionPayments],
+  );
+  const tenantBillingDocs = useMemo(
+    () => store.billingDocuments.filter((d) => d.tenantId === activeTenant.id),
+    [activeTenant.id, store.billingDocuments],
+  );
+  const tenantReportDownloads = useMemo(
+    () => store.reportDownloads.filter((d) => d.tenantId === activeTenant.id),
+    [activeTenant.id, store.reportDownloads],
+  );
+  const tenantSaccoState = useMemo(
+    () => ({
+      ...store.saccoState,
+      instructions: store.saccoState.instructions.filter((i) => i.tenantId === activeTenant.id),
+      destinations: store.saccoState.destinations.filter((d) => d.tenantId === activeTenant.id),
+      transfers: store.saccoState.transfers.filter((t) => t.tenantId === activeTenant.id),
+    }),
+    [activeTenant.id, store.saccoState],
+  );
+  const availableOnlineBalance = useMemo(() => {
+    const collected = tenantPayments
+      .filter((p) => p.status === 'Confirmed' && p.method !== 'Manual Cash')
+      .reduce((sum, p) => sum + p.amountUgx, 0);
+    const withdrawn = tenantWithdrawals
+      .filter((w) => w.status === 'Completed' || w.status === 'Pending')
+      .reduce((sum, w) => sum + w.amountUgx, 0);
+    const saccoTransferred = tenantSaccoState.transfers.reduce((sum, t) => sum + t.amountUgx, 0);
+    return Math.max(0, collected - withdrawn - saccoTransferred);
+  }, [tenantPayments, tenantSaccoState.transfers, tenantWithdrawals]);
 
-  const currentNavLabel = NAV_ITEMS.find((n) => n.key === activeNav)?.label || 'Dashboard';
+  // Live badge counts passed to the Sidebar `counts` prop
+  const sidebarCounts = useMemo<Partial<Record<string, number>>>(
+    () => ({
+      'active-users': tenantSessions.length,
+      customers: tenantCustomers.length,
+      expired: tenantVouchers.filter((v) => v.status === 'Expired').length,
+      'ip-bindings': tenantIpBindings.length,
+      'pppoe-users': tenantPppoeUsers.length,
+      packages: tenantPackages.filter((p) => p.active).length,
+      vouchers: tenantVouchers.filter((v) => v.status === 'Unused').length,
+      payments: tenantPayments.filter((p) => p.status === 'Pending').length,
+      mikrotik: tenantRouters.length,
+      'access-points': tenantAccessPoints.length,
+      equipment: tenantEquipment.length,
+      messages: tenantMessages.length,
+      'support-tickets': tenantTickets.filter((t) => t.status === 'Open').length,
+    }),
+    [
+      tenantAccessPoints.length,
+      tenantCustomers.length,
+      tenantEquipment.length,
+      tenantIpBindings.length,
+      tenantMessages.length,
+      tenantPackages,
+      tenantPayments,
+      tenantPppoeUsers.length,
+      tenantRouters.length,
+      tenantSessions.length,
+      tenantTickets,
+      tenantVouchers,
+    ],
+  );
 
-  const handleNavClick = (key: NavKey) => {
-    setActiveNav(key);
-    setMobileMenuOpen(false);
+  const activeMenuMeta = useMemo(() => {
+    for (const sec of MENU) {
+      const found = sec.items.find((item) => item.id === activeId);
+      if (found) {
+        return { item: found, sectionTitle: sec.title || 'Overview' };
+      }
+    }
+    if (activeId === 'portal' || activeId === 'captive-portal') {
+      return {
+        item: { id: 'captive-portal', label: 'Captive Portal', icon: MENU[0].items[0].icon },
+        sectionTitle: 'Self-Service',
+      };
+    }
+    return { item: MENU[0].items[0], sectionTitle: 'Overview' };
+  }, [activeId]);
+
+  const handleNavigate = (id: string) => {
+    if (id !== 'settings') {
+      setSettingsInitialTab(undefined);
+    }
+    setActiveId(id);
+    setSearchFocused(false);
+    setSupportOpen(false);
+    setAvatarMenuOpen(false);
   };
+
+  // Live Global Search index across routes, customers, vouchers, and routers
+  const globalSearchResults = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    if (!q) return [];
+
+    const results: Array<{
+      key: string;
+      title: string;
+      subtitle: string;
+      category: string;
+      targetId: string;
+    }> = [];
+
+    for (const sec of MENU) {
+      for (const item of sec.items) {
+        if (
+          item.label.toLowerCase().includes(q) ||
+          (sec.title && sec.title.toLowerCase().includes(q))
+        ) {
+          results.push({
+            key: `route-${item.id}`,
+            title: item.label,
+            subtitle: sec.title || 'Overview',
+            category: 'Page',
+            targetId: item.id,
+          });
+        }
+      }
+    }
+
+    for (const c of tenantCustomers) {
+      if (
+        c.name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        (c.usernameCode || '').toLowerCase().includes(q)
+      ) {
+        results.push({
+          key: `cust-${c.id}`,
+          title: c.name,
+          subtitle: `${c.phone} · ${c.status || 'Active'}`,
+          category: 'Customer',
+          targetId: 'customers',
+        });
+      }
+    }
+
+    for (const v of tenantVouchers) {
+      if (v.code.toLowerCase().includes(q)) {
+        const pkg = tenantPackages.find((p) => p.id === v.packageId);
+        results.push({
+          key: `vouch-${v.id}`,
+          title: v.code,
+          subtitle: `${pkg?.name || 'Voucher'} · ${v.status}`,
+          category: 'Voucher',
+          targetId: 'vouchers',
+        });
+      }
+    }
+
+    for (const r of tenantRouters) {
+      if (r.name.toLowerCase().includes(q) || r.host.toLowerCase().includes(q)) {
+        results.push({
+          key: `rtr-${r.id}`,
+          title: r.name,
+          subtitle: `${r.host} · ${r.status}`,
+          category: 'MikroTik',
+          targetId: 'mikrotik',
+        });
+      }
+    }
+
+    for (const p of tenantPackages) {
+      if (p.name.toLowerCase().includes(q)) {
+        results.push({
+          key: `pkg-${p.id}`,
+          title: p.name,
+          subtitle: `${p.validityHours}h · ${p.downloadMbps} Mbps`,
+          category: 'Package',
+          targetId: 'packages',
+        });
+      }
+    }
+
+    return results.slice(0, 10);
+  }, [globalQuery, tenantCustomers, tenantPackages, tenantRouters, tenantVouchers]);
+
+  const avatarInitial =
+    (activeTenant.name || currentUser.name || 'M').trim().charAt(0).toUpperCase() || 'M';
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
-      {/* Desktop Sidebar */}
-      <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-navy-900 text-slate-100 border-r border-navy-800">
-        <div className="flex h-16 items-center px-5 border-b border-white/10">
-          <img
-            src="/assets/aistudio/mukleinifi-logo-horizontal-dark_c6648f0e.png"
-            alt="Mukleinifi Hotspot Billing"
-            className="h-9 w-auto object-contain"
-            referrerPolicy="no-referrer"
-          />
-        </div>
-
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeNav === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => handleNavClick(item.key)}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                  isActive
-                    ? 'bg-teal-600 text-white'
-                    : 'text-slate-300 hover:bg-white/8 hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="border-t border-white/10 p-4">
-          <button
-            type="button"
-            onClick={() => setAuthModalOpen(true)}
-            className="flex w-full items-center justify-between rounded-lg bg-white/6 px-3 py-2.5 text-left hover:bg-white/10 transition-colors"
-          >
+      <Sidebar
+        activeId={activeId}
+        onNavigate={handleNavigate}
+        counts={sidebarCounts}
+        mobileOpen={mobileOpen}
+        onMobileClose={() => setMobileOpen(false)}
+        footer={
+          <div className="flex w-full items-center justify-between rounded-lg bg-white/6 px-3 py-2.5 text-left">
             <div className="min-w-0 pr-2">
               <div className="truncate text-xs font-semibold text-white">{activeTenant.name}</div>
               <div className="truncate text-[11px] text-slate-300">
@@ -189,68 +507,20 @@ export default function App() {
               </div>
             </div>
             <Building2 className="h-4 w-4 shrink-0 text-teal-300" />
-          </button>
-        </div>
-      </aside>
+          </div>
+        }
+      />
 
-      {/* Mobile Drawer */}
-      {mobileMenuOpen && (
-        <div className="no-print fixed inset-0 z-40 flex lg:hidden">
-          <div
-            className="fixed inset-0 bg-slate-950/60"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <aside className="relative z-50 flex w-64 flex-col bg-navy-900 text-slate-100">
-            <div className="flex h-16 items-center justify-between px-5 border-b border-white/10">
-              <img
-                src="/assets/aistudio/mukleinifi-logo-horizontal-dark_c6648f0e.png"
-                alt="Mukleinifi Hotspot Billing"
-                className="h-8 w-auto object-contain"
-                referrerPolicy="no-referrer"
-              />
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10"
-                aria-label="Close navigation"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeNav === item.key;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => handleNavClick(item.key)}
-                    className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-xs font-medium whitespace-nowrap ${
-                      isActive
-                        ? 'bg-teal-600 text-white'
-                        : 'text-slate-300 hover:bg-white/8 hover:text-white'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
-          </aside>
-        </div>
-      )}
-
-      {/* Main Content Shell */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        <header className="no-print sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-8">
+      {/* Main Content Shell (offset by fixed 300px sidebar on lg+) */}
+      <div className="flex-1 lg:pl-[300px] flex flex-col min-w-0">
+        <header className="no-print sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 sm:px-8">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 lg:hidden"
-              aria-label="Open navigation"
+              onClick={() => setMobileOpen(true)}
+              className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 lg:hidden"
+              aria-label="Open navigation menu"
+              aria-expanded={mobileOpen}
             >
               <Menu className="h-5 w-5" />
             </button>
@@ -258,30 +528,229 @@ export default function App() {
             <div className="flex items-center gap-2 text-xs text-slate-500 truncate">
               <span className="font-semibold text-slate-900 truncate">{activeTenant.name}</span>
               <span aria-hidden="true">/</span>
-              <span className="text-slate-600 truncate">{currentNavLabel}</span>
+              <span className="text-slate-600 truncate">{activeMenuMeta.item.label}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              Switch Operator
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveNav('vouchers')}
-              className="hidden sm:inline-flex rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700 whitespace-nowrap shrink-0"
-            >
-              Issue Vouchers
-            </button>
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+            {/* Global Search */}
+            <div ref={searchContainerRef} className="relative hidden md:block w-56 lg:w-64">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={globalQuery}
+                onFocus={() => setSearchFocused(true)}
+                onChange={(e) => {
+                  setGlobalQuery(e.target.value);
+                  setSearchFocused(true);
+                }}
+                placeholder="Search..."
+                aria-label="Global workspace search"
+                className="w-full rounded-lg border border-slate-200 bg-slate-50/80 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none"
+              />
+              {globalQuery && (
+                <button
+                  type="button"
+                  onClick={() => setGlobalQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {searchFocused && globalQuery.trim().length > 0 && (
+                <div className="absolute right-0 top-full mt-1.5 w-80 rounded-xl border border-slate-200 bg-white shadow-lg overflow-hidden z-30">
+                  {globalSearchResults.length === 0 ? (
+                    <div className="px-4 py-5 text-center text-xs text-slate-500">
+                      No matching pages, customers, vouchers, or routers.
+                    </div>
+                  ) : (
+                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                      {globalSearchResults.map((res) => (
+                        <button
+                          key={res.key}
+                          type="button"
+                          onClick={() => {
+                            handleNavigate(res.targetId);
+                            setGlobalQuery('');
+                          }}
+                          className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-slate-50 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-semibold text-slate-900">
+                              {res.title}
+                            </div>
+                            <div className="truncate text-[11px] text-slate-500">{res.subtitle}</div>
+                          </div>
+                          <span className="shrink-0 rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                            {res.category}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Privacy Toggle + Support + Operator Avatar */}
+            <div ref={headerRightRef} className="relative flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleHideAmounts}
+                aria-label={hideAmounts ? 'Show financial amounts' : 'Hide financial amounts'}
+                title={hideAmounts ? 'Show financial amounts' : 'Hide financial amounts'}
+                className={`rounded-lg border p-2 transition-colors ${
+                  hideAmounts
+                    ? 'border-teal-200 bg-teal-50 text-teal-700'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {hideAmounts ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSupportOpen((p) => !p);
+                    setAvatarMenuOpen(false);
+                  }}
+                  aria-expanded={supportOpen}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <LifeBuoy className="h-3.5 w-3.5 text-slate-500" />
+                  <span className="hidden sm:inline">Support</span>
+                  <ChevronDown className="h-3 w-3 text-slate-400" />
+                </button>
+
+                {supportOpen && (
+                  <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl border border-slate-200 bg-white p-2 shadow-lg z-30">
+                    <div className="px-3 py-2 border-b border-slate-100">
+                      <div className="text-xs font-semibold text-slate-900">Mukleinifi Operator Desk</div>
+                      <div className="text-[11px] text-slate-500">24/7 MikroTik &amp; MoMo support</div>
+                    </div>
+                    <div className="mt-1 space-y-0.5 text-xs">
+                      <a
+                        href={`https://wa.me/${activeSettings.whatsappSupportPhone.replace(/[^0-9]/g, '')}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() => setSupportOpen(false)}
+                        className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-slate-700 hover:bg-slate-50"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900">WhatsApp Desk</div>
+                          <div className="font-mono text-[11px] text-slate-500 truncate">
+                            {activeSettings.whatsappSupportPhone}
+                          </div>
+                        </div>
+                      </a>
+                      <a
+                        href={`tel:${activeSettings.supportPhonePrimary.replace(/\s+/g, '')}`}
+                        onClick={() => setSupportOpen(false)}
+                        className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-slate-700 hover:bg-slate-50"
+                      >
+                        <Phone className="h-3.5 w-3.5 text-teal-600" />
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900">Support Line</div>
+                          <div className="font-mono text-[11px] text-slate-500 truncate">
+                            {activeSettings.supportPhonePrimary}
+                          </div>
+                        </div>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate('mikrotik')}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50"
+                      >
+                        <Router className="h-3.5 w-3.5 text-slate-500" />
+                        <span>MikroTik Router Diagnostics</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate('support-tickets')}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50"
+                      >
+                        <Ticket className="h-3.5 w-3.5 text-slate-500" />
+                        <span>Open Support Ticket</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAvatarMenuOpen((p) => !p);
+                    setSupportOpen(false);
+                  }}
+                  aria-expanded={avatarMenuOpen}
+                  aria-label="Operator profile menu"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-900 text-xs font-bold text-white hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                >
+                  {avatarInitial}
+                </button>
+
+                {avatarMenuOpen && (
+                  <div className="absolute right-0 top-full mt-1.5 w-60 rounded-xl border border-slate-200 bg-white p-2 shadow-lg z-30">
+                    <div className="px-3 py-2 border-b border-slate-100">
+                      <div className="truncate text-xs font-semibold text-slate-900">
+                        {currentUser.name}
+                      </div>
+                      <div className="truncate text-[11px] text-slate-500">
+                        {currentUser.role} · {activeTenant.name}
+                      </div>
+                    </div>
+                    <div className="mt-1 space-y-0.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAvatarMenuOpen(false);
+                          setAuthModalOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50"
+                      >
+                        <Cloud className="h-3.5 w-3.5 text-teal-600" />
+                        <span>Cloud Backup &amp; Sync</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate('settings')}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50"
+                      >
+                        <Settings className="h-3.5 w-3.5 text-slate-500" />
+                        <span>Settings</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate('staff-access')}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5 text-slate-500" />
+                        <span>Access Roles</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate('support-tickets')}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50"
+                      >
+                        <Headphones className="h-3.5 w-3.5 text-slate-500" />
+                        <span>Support Tickets</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         </header>
 
         <main className="flex-1 px-4 py-6 sm:px-8 max-w-7xl w-full mx-auto">
-          {activeNav === 'dashboard' && (
+          {activeId === 'dashboard' && (
             <DashboardView
               tenant={activeTenant}
               routers={tenantRouters}
@@ -290,51 +759,28 @@ export default function App() {
               sessions={tenantSessions}
               payments={tenantPayments}
               routerEvents={tenantEvents}
-              onNavigate={(tab) => setActiveNav(tab as NavKey)}
+              onNavigate={(tab) =>
+                handleNavigate(
+                  tab === 'routers' ? 'mikrotik' : tab === 'portal' ? 'captive-portal' : tab,
+                )
+              }
             />
           )}
 
-          {activeNav === 'routers' && (
-            <RoutersView
-              tenantId={activeTenant.id}
-              routers={tenantRouters}
-              sites={tenantSites}
-              vouchers={tenantVouchers}
+          {/* Users Section */}
+          {activeId === 'active-users' && (
+            <ActiveUsersView
+              tenant={activeTenant}
               sessions={tenantSessions}
-              routerEvents={tenantEvents}
-              radiusLogs={tenantRadiusLogs}
-              onRegisterRouter={registerRouter}
-              onTestConnectivity={testRouterConnectivity}
-              onSyncVouchers={syncRouterVouchers}
+              vouchers={tenantVouchers}
+              packages={tenantPackages}
+              routers={tenantRouters}
+              customers={tenantCustomers}
               onDisconnectSession={disconnectSession}
             />
           )}
 
-          {activeNav === 'packages' && (
-            <PackagesView
-              tenant={activeTenant}
-              packages={tenantPackages}
-              onCreatePackage={createPackage}
-              onUpdatePackage={updatePackage}
-              onDeletePackage={deletePackage}
-            />
-          )}
-
-          {activeNav === 'vouchers' && (
-            <VouchersView
-              tenant={activeTenant}
-              vouchers={tenantVouchers}
-              batches={tenantBatches}
-              packages={tenantPackages}
-              sites={tenantSites}
-              routers={tenantRouters}
-              onGenerateBatch={generateVoucherBatch}
-              onUpdateVoucherStatus={updateVoucherStatus}
-              onSyncRouterVouchers={syncRouterVouchers}
-            />
-          )}
-
-          {activeNav === 'customers' && (
+          {activeId === 'customers' && (
             <CustomersView
               tenant={activeTenant}
               customers={tenantCustomers}
@@ -343,10 +789,119 @@ export default function App() {
               payments={tenantPayments}
               sessions={tenantSessions}
               onRegisterCustomer={registerCustomer}
+              onUpdateCustomerStatus={updateCustomerStatus}
             />
           )}
 
-          {activeNav === 'payments' && (
+          {activeId === 'expired' && (
+            <ExpiredUsersView
+              vouchers={tenantVouchers}
+              packages={tenantPackages}
+              customers={tenantCustomers}
+              onReactivateVoucher={updateVoucherStatus}
+            />
+          )}
+
+          {activeId === 'ip-bindings' && (
+            <IpBindingsView
+              tenantId={activeTenant.id}
+              bindings={tenantIpBindings}
+              routers={tenantRouters}
+              onCreateBinding={createIpBinding}
+              onDeleteBinding={deleteIpBinding}
+            />
+          )}
+
+          {activeId === 'pppoe-users' && (
+            <PppoeUsersView
+              tenantId={activeTenant.id}
+              pppoeUsers={tenantPppoeUsers}
+              packages={tenantPackages}
+              routers={tenantRouters}
+              onCreatePppoeUser={createPppoeUser}
+              onUpdatePppoeUser={updatePppoeUser}
+              onRefreshStatuses={refreshPppoeStatuses}
+            />
+          )}
+
+          {activeId === 'blocked-devices' && (
+            <BlockedDevicesView
+              tenantId={activeTenant.id}
+              blockedDevices={tenantBlockedDevices}
+              routers={tenantRouters}
+              onBlockDevice={blockDevice}
+              onUnblockDevice={unblockDevice}
+            />
+          )}
+
+          {activeId === 'loyalty-points' && (
+            <LoyaltyPointsView
+              tenant={activeTenant}
+              customers={tenantCustomers}
+              transactions={tenantLoyaltyTx}
+              onAdjustPoints={adjustLoyaltyPoints}
+            />
+          )}
+
+          {activeId === 'feedback' && (
+            <FeedbackView
+              feedbacks={tenantFeedbacks}
+              sites={tenantSites}
+              onToggleReviewed={toggleFeedbackReviewed}
+            />
+          )}
+
+          {activeId === 'leads' && (
+            <LeadsView
+              tenant={activeTenant}
+              leads={tenantLeads}
+              sites={tenantSites}
+              onAddLead={addLead}
+              onUpdateLeadStatus={updateLeadStatus}
+            />
+          )}
+
+          {activeId === 'users-analytics' && (
+            <CustomerAnalyticsView
+              tenant={activeTenant}
+              customers={tenantCustomers}
+              sessions={tenantSessions}
+            />
+          )}
+
+          {/* Finance Section */}
+          {activeId === 'packages' && (
+            <PackagesView
+              tenant={activeTenant}
+              packages={tenantPackages}
+              vouchers={tenantVouchers}
+              onCreatePackage={createPackage}
+              onUpdatePackage={updatePackage}
+              onDeletePackage={deletePackage}
+            />
+          )}
+
+          {activeId === 'vouchers' && (
+            <VouchersView
+              tenant={activeTenant}
+              vouchers={tenantVouchers}
+              batches={tenantBatches}
+              packages={tenantPackages}
+              sites={tenantSites}
+              routers={tenantRouters}
+              agents={tenantAgents}
+              onGenerateBatch={generateVoucherBatch}
+              onAssignVouchersToAgent={assignVouchersToAgent}
+              onUpdateVoucherStatus={updateVoucherStatus}
+              onSyncRouterVouchers={syncRouterVouchers}
+              onOpenHotspotSettings={() => {
+                setSettingsInitialTab('hotspot');
+                setActiveId('settings');
+              }}
+            />
+          )}
+
+          {activeId === 'payments' && (
             <PaymentsView
               tenant={activeTenant}
               payments={tenantPayments}
@@ -359,46 +914,260 @@ export default function App() {
             />
           )}
 
-          {activeNav === 'reports' && (
+          {activeId === 'expenses' && (
+            <ExpensesView
+              tenant={activeTenant}
+              expenses={tenantExpenses}
+              onAddExpense={addExpense}
+              onDeleteExpense={deleteExpense}
+            />
+          )}
+
+          {activeId === 'finance-analytics' && (
+            <FinancialAnalyticsView
+              tenant={activeTenant}
+              payments={tenantPayments}
+              expenses={tenantExpenses}
+              packages={tenantPackages}
+              vouchers={tenantVouchers}
+              agents={tenantAgents}
+            />
+          )}
+
+          {activeId === 'voucher-agents' && (
+            <VoucherAgentsView
+              tenant={activeTenant}
+              agents={tenantAgents}
+              onCreateAgent={createVoucherAgent}
+              onRecordSettlement={recordAgentSettlement}
+            />
+          )}
+
+          {activeId === 'revenue-history' && (
+            <RevenueHistoryView
+              tenant={activeTenant}
+              payments={tenantPayments}
+              expenses={tenantExpenses}
+              packages={tenantPackages}
+            />
+          )}
+
+          {activeId === 'reports' && (
             <ReportsView
               tenant={activeTenant}
-              routers={tenantRouters}
               packages={tenantPackages}
               vouchers={tenantVouchers}
               payments={tenantPayments}
               customers={tenantCustomers}
-              sessions={tenantSessions}
+              agents={tenantAgents}
+              reportDownloads={tenantReportDownloads}
+              onLogDownload={logReportDownload}
             />
           )}
 
-          {activeNav === 'portal' && (
-            <CaptivePortalView
+          {activeId === 'withdrawals' && (
+            <WithdrawalsView
               tenant={activeTenant}
-              sites={tenantSites}
+              payments={tenantPayments}
+              withdrawals={tenantWithdrawals}
+              defaultPhone={activeSettings.primaryWithdrawalPhone}
+              onRequestWithdrawal={requestWithdrawal}
+            />
+          )}
+
+          {activeId === 'sacco-savings' && (
+            <SaccoSavingsView
+              tenant={activeTenant}
+              availableBalance={availableOnlineBalance}
+              saccoState={tenantSaccoState}
+              onConnectSacco={connectSacco}
+              onAddInstruction={addSaccoInstruction}
+              onAddDestination={addSaccoDestination}
+              onTransferToSacco={transferToSacco}
+            />
+          )}
+
+          {activeId === 'referrals' && (
+            <ReferralsView
+              tenant={activeTenant}
+              referrals={tenantReferrals}
+              withdrawals={tenantReferralWithdrawals}
+              onWithdrawReferral={withdrawReferralEarnings}
+            />
+          )}
+
+          {/* Devices Section */}
+          {activeId === 'mikrotik' && (
+            <RoutersView
+              tenantId={activeTenant.id}
               routers={tenantRouters}
-              packages={tenantPackages}
+              sites={tenantSites}
               vouchers={tenantVouchers}
-              onVoucherLogin={captivePortalLogin}
-              onPurchasePackage={recordPaymentAndLinkVoucher}
+              sessions={tenantSessions}
+              routerEvents={tenantEvents}
+              radiusLogs={tenantRadiusLogs}
+              onRegisterRouter={registerRouter}
+              onAddSite={addHotspotSite}
+              onTestConnectivity={testRouterConnectivity}
+              onSyncVouchers={syncRouterVouchers}
               onDisconnectSession={disconnectSession}
             />
           )}
 
-          {activeNav === 'settings' && (
+          {activeId === 'access-points' && (
+            <AccessPointsView
+              tenantId={activeTenant.id}
+              accessPoints={tenantAccessPoints}
+              routers={tenantRouters}
+              sites={tenantSites}
+              onAddAccessPoint={addAccessPoint}
+              onDeleteAccessPoint={deleteAccessPoint}
+            />
+          )}
+
+          {activeId === 'equipment' && (
+            <EquipmentView
+              tenant={activeTenant}
+              equipment={tenantEquipment}
+              sites={tenantSites}
+              onAddEquipment={addEquipment}
+              onDeleteEquipment={deleteEquipment}
+            />
+          )}
+
+          {activeId === 'load-balancing' && (
+            <LoadBalancingView
+              tenantId={activeTenant.id}
+              routers={tenantRouters}
+              rules={tenantLoadBalancing}
+              onAddRule={addLoadBalancingRule}
+              onToggleRule={toggleLoadBalancingRule}
+              onOpenRouters={() => handleNavigate('mikrotik')}
+            />
+          )}
+
+          {/* Communication Section */}
+          {activeId === 'advertisements' && (
+            <AdvertisementsView
+              tenantId={activeTenant.id}
+              advertisements={tenantAds}
+              onAddAdvertisement={addAdvertisement}
+              onToggleAdvertisement={toggleAdvertisement}
+            />
+          )}
+
+          {activeId === 'messages' && (
+            <MessagesView
+              tenantId={activeTenant.id}
+              messages={tenantMessages}
+              customers={tenantCustomers}
+              onSendMessage={sendMessage}
+            />
+          )}
+
+          {activeId === 'campaigns' && (
+            <CampaignsView
+              tenantId={activeTenant.id}
+              campaigns={tenantCampaigns}
+              customers={tenantCustomers}
+              leads={tenantLeads}
+              onCreateCampaign={createCampaign}
+            />
+          )}
+
+          {activeId === 'support-tickets' && (
+            <TicketsView
+              tenantId={activeTenant.id}
+              tickets={tenantTickets}
+              onCreateTicket={createTicket}
+              onUpdateTicketStatus={updateTicketStatus}
+            />
+          )}
+
+          {/* Billing Section */}
+          {activeId === 'billing-subscription' && (
+            <BillingSubscriptionView
+              tenant={activeTenant}
+              settings={activeSettings}
+              customerPayments={tenantPayments}
+              subscriptionPayments={tenantSubPayments}
+              onPaySubscription={paySubscription}
+              onToggleAutoPay={(enabled) =>
+                updateTenantSettings(activeTenant.id, { autoSubscriptionPayment: enabled })
+              }
+              onViewPaymentHistory={() => handleNavigate('payment-history')}
+            />
+          )}
+
+          {activeId === 'payment-history' && (
+            <SubscriptionPaymentHistoryView
+              tenant={activeTenant}
+              subscriptionPayments={tenantSubPayments}
+            />
+          )}
+
+          {activeId === 'invoices-receipts' && (
+            <InvoicesReceiptsView
+              tenant={activeTenant}
+              documents={tenantBillingDocs}
+            />
+          )}
+
+          {/* Settings & Access Control */}
+          {activeId === 'settings' && (
             <SettingsAndAdminView
               currentUser={currentUser}
               activeTenant={activeTenant}
+              settings={activeSettings}
               allTenants={store.tenants}
               allRouters={store.routers}
               allPayments={store.payments}
               sites={tenantSites}
-              staff={tenantStaff}
               auditLogs={store.auditLogs}
+              initialSubTab={settingsInitialTab}
+              onUpdateSettings={updateTenantSettings}
               onAddSite={addHotspotSite}
-              onAddStaff={addStaffMember}
               onUpdateSubscription={updateTenantSubscription}
               onSwitchTenant={switchTenant}
               onResetDemoData={resetDemoData}
+              onOpenCaptivePortal={() => handleNavigate('captive-portal')}
+            />
+          )}
+
+          {activeId === 'system-users' && (
+            <SystemUsersView
+              tenantId={activeTenant.id}
+              staff={tenantStaff}
+              accessRoles={store.accessRoles}
+              onAddStaff={addStaffMember}
+              onUpdateStaff={updateStaffMember}
+              onOpenAccessRoles={() => handleNavigate('staff-access')}
+            />
+          )}
+
+          {activeId === 'staff-access' && (
+            <AccessRolesView
+              staff={tenantStaff}
+              roles={store.accessRoles}
+              onUpdateRolePermissions={updateAccessRolePermissions}
+              onOpenMembers={() => handleNavigate('system-users')}
+            />
+          )}
+
+          {/* Self-Service Captive Portal Simulator */}
+          {(activeId === 'portal' || activeId === 'captive-portal') && (
+            <CaptivePortalView
+              tenant={activeTenant}
+              settings={activeSettings}
+              sites={tenantSites}
+              routers={tenantRouters}
+              packages={tenantPackages}
+              vouchers={tenantVouchers}
+              advertisements={tenantAds}
+              onVoucherLogin={captivePortalLogin}
+              onPurchasePackage={recordPaymentAndLinkVoucher}
+              onDisconnectSession={disconnectSession}
+              onSubmitFeedback={submitFeedback}
             />
           )}
         </main>
@@ -407,17 +1176,22 @@ export default function App() {
       <AuthModal
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
-        tenants={store.tenants}
-        activeTenantId={activeTenant.id}
         firebaseUser={firebaseUser}
         cloudSyncing={cloudSyncing}
         cloudStatus={cloudStatus}
         onSignInGoogle={signInWithGoogle}
         onSignOutGoogle={signOutGoogle}
         onSyncToCloud={syncActiveTenantToCloud}
-        onSelectTenant={switchTenant}
         onRegisterTenant={registerOperatorTenant}
       />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <PrivacyProvider>
+      <AppShell />
+    </PrivacyProvider>
   );
 }
