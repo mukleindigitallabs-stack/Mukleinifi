@@ -1,6 +1,6 @@
 # Mukleinifi — Hotspot Billing & Management
 
-**An Uganda-first, multi-tenant SaaS platform for managing MikroTik Wi-Fi hotspots.**  
+**An Uganda-first open source, multi-tenant SaaS platform for managing MikroTik Wi-Fi hotspots.**  
 Developed by **Muklein Digital Labs** — *Ideas into digital products.*
 
 > **Status:** Active development. The capabilities below describe the intended project scope; they are not a claim that every feature is implemented or production-ready.
