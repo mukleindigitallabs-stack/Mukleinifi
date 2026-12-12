@@ -1,0 +1,352 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'mukleindigitallabs@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isTenantOwner(tenantId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+        get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid == request.auth.uid;
+    }
+
+    // 3. Entity Validation Helpers
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'activeTenantId', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'activeTenantId', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isValidId(data.activeTenantId)
+        && data.role in ['Owner', 'Manager', 'Cashier', 'Network Technician', 'SuperAdmin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTenantWorkspace(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'name', 'slug', 'ownerName', 'email', 'phone',
+          'city', 'country', 'currency', 'plan', 'subscriptionStatus',
+          'monthlyFeeUgx', 'routerQuota', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'name', 'slug', 'ownerName', 'email', 'phone',
+          'city', 'country', 'currency', 'plan', 'subscriptionStatus',
+          'monthlyFeeUgx', 'routerQuota', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 120 && data.slug.matches('^[a-z0-9\\-]+$')
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 40
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+        && data.currency in ['UGX', 'KES', 'USD']
+        && data.plan in ['Starter', 'Growth', 'Enterprise']
+        && data.subscriptionStatus in ['Active', 'Trial', 'Suspended']
+        && data.monthlyFeeUgx is number && data.monthlyFeeUgx >= 0
+        && data.routerQuota is number && data.routerQuota >= 1 && data.routerQuota <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTenantScopedRecord(data, tenantId, expectedType) {
+      return data.keys().hasAll(['id', 'tenantId', 'ownerUid', 'recordType', 'payload', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'tenantId', 'ownerUid', 'recordType', 'payload', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.tenantId == tenantId
+        && isValidId(data.ownerUid)
+        && data.recordType == expectedType
+        && data.payload is map
+        && data.payload.keys().size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. User Profiles (PII Isolated)
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && request.auth.uid == userId
+        && (incoming().role != 'SuperAdmin' || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && (request.auth.uid == userId || isAdmin())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'activeTenantId', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    // 5. Bootstrapped Admins Registry
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && (request.auth.uid == adminId || isAdmin());
+      allow list, create, update, delete: if isAdmin();
+    }
+
+    // 6. Operator Tenants
+    match /tenants/{tenantId} {
+      allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(tenantId)
+        && isValidTenantWorkspace(incoming())
+        && incoming().id == tenantId
+        && (incoming().ownerUid == request.auth.uid || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(tenantId)
+        && isValidTenantWorkspace(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'ownerName', 'email', 'phone', 'city', 'country', 'currency', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+
+      // 7. Tenant Subcollections (Master Gate + Owner Query Enforcer)
+      match /sites/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'site')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'site')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().id == existing().id && incoming().tenantId == existing().tenantId
+          && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId) && (isTenantOwner(tenantId) || isAdmin());
+      }
+
+      match /routers/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'router')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'router')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().id == existing().id && incoming().tenantId == existing().tenantId
+          && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId) && (isTenantOwner(tenantId) || isAdmin());
+      }
+
+      match /packages/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'package')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'package')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().id == existing().id && incoming().tenantId == existing().tenantId
+          && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId) && (isTenantOwner(tenantId) || isAdmin());
+      }
+
+      match /vouchers/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'voucher')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'voucher')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().id == existing().id && incoming().tenantId == existing().tenantId
+          && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId) && (isTenantOwner(tenantId) || isAdmin());
+      }
+
+      match /batches/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'batch')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+
+      match /customers/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'customer')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'customer')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().id == existing().id && incoming().tenantId == existing().tenantId
+          && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId) && (isTenantOwner(tenantId) || isAdmin());
+      }
+
+      match /sessions/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'session')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'session')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().id == existing().id && incoming().tenantId == existing().tenantId
+          && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId) && (isTenantOwner(tenantId) || isAdmin());
+      }
+
+      match /payments/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'payment')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'payment')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().id == existing().id && incoming().tenantId == existing().tenantId
+          && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId) && (isTenantOwner(tenantId) || isAdmin());
+      }
+
+      match /events/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'event')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+
+      match /radiusLogs/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'radius')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+
+      match /staff/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'staff')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'staff')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().id == existing().id && incoming().tenantId == existing().tenantId
+          && incoming().ownerUid == existing().ownerUid && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId) && (isTenantOwner(tenantId) || isAdmin());
+      }
+
+      match /auditLogs/{docId} {
+        allow get: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId)
+          && isValidTenantScopedRecord(incoming(), tenantId, 'audit')
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if false;
+        allow delete: if isAdmin();
+      }
+    }
+  }
+}

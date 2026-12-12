@@ -1,0 +1,6 @@
+{
+  "name": "Mukleinifi",
+  "description": "Multi-tenant MikroTik hotspot billing, voucher management, RADIUS accounting, and mobile-money SaaS platform by Muklein Digital Labs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

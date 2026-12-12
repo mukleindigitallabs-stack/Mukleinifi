@@ -1,0 +1,38 @@
+version: '3.9'
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile
+    ports:
+      - '3000:3000'
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    depends_on:
+      - redis
+      - freeradius
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+
+  freeradius:
+    image: freeradius/freeradius-server:latest-alpine
+    ports:
+      - '1812:1812/udp'
+      - '1813:1813/udp'
+    volumes:
+      - ./infrastructure/freeradius/clients.conf:/etc/raddb/clients.conf:ro
+    restart: unless-stopped
+
+volumes:
+  redis_data:
