@@ -25,6 +25,41 @@
   }
 }
 
+/* Dark appearance overrides for the app's shared slate surface palette. */
+[data-theme="dark"] body {
+  background-color: #0f172a;
+  color: #e2e8f0;
+  color-scheme: dark;
+}
+
+[data-theme="dark"] [class~="bg-white"] { background-color: #1e293b; }
+[data-theme="dark"] [class~="bg-slate-50"],
+[data-theme="dark"] [class~="bg-slate-50/50"],
+[data-theme="dark"] [class~="bg-slate-50/80"] { background-color: #0f172a; }
+[data-theme="dark"] [class~="bg-slate-100"],
+[data-theme="dark"] [class~="bg-slate-100/50"] { background-color: #334155; }
+[data-theme="dark"] [class~="bg-slate-200"] { background-color: #475569; }
+[data-theme="dark"] [class~="text-slate-900"],
+[data-theme="dark"] [class~="text-slate-800"],
+[data-theme="dark"] [class~="text-slate-700"] { color: #e2e8f0; }
+[data-theme="dark"] [class~="text-slate-600"],
+[data-theme="dark"] [class~="text-slate-500"] { color: #cbd5e1; }
+[data-theme="dark"] [class~="text-slate-400"] { color: #94a3b8; }
+[data-theme="dark"] [class~="border-slate-50"],
+[data-theme="dark"] [class~="border-slate-100"],
+[data-theme="dark"] [class~="border-slate-200"],
+[data-theme="dark"] [class~="border-slate-200/80"],
+[data-theme="dark"] [class~="border-slate-300"] { border-color: #475569; }
+[data-theme="dark"] [class~="divide-slate-100"] > :not([hidden]) ~ :not([hidden]) { border-color: #334155; }
+[data-theme="dark"] [class~="placeholder:text-slate-400"]::placeholder { color: #94a3b8; }
+[data-theme="dark"] [class~="hover:bg-slate-50"]:hover,
+[data-theme="dark"] [class~="hover:bg-slate-100"]:hover { background-color: #334155; }
+[data-theme="dark"] [class~="hover:text-slate-600"]:hover,
+[data-theme="dark"] [class~="hover:text-slate-900"]:hover { color: #f8fafc; }
+[data-theme="dark"] input,
+[data-theme="dark"] select,
+[data-theme="dark"] textarea { color-scheme: dark; }
+
 @media print {
   body {
     background: #ffffff !important;

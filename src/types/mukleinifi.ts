@@ -78,7 +78,6 @@ export interface MikroTikRouter {
   host: string;
   apiPort: number;
   apiUsername: string;
-  credentialEncrypted: boolean;
   integrationMode: RouterIntegrationMode;
   nasIdentifier: string;
   radiusEnabled: boolean;
@@ -117,6 +116,9 @@ export interface InternetPackage {
   validityHours: number;
   dataLimitMb: number | null; // null = Unlimited
   deviceLimit: number;
+  billingStartsOn?: 'Upon Payment' | 'Upon First Use';
+  agentCommission?: number;
+  agentCommissionType?: 'Fixed Amount' | 'Percentage';
   routerProfile: string;
   active: boolean;
   visibility?: PackageVisibility;
@@ -209,6 +211,8 @@ export interface PaymentRecord {
   customerName: string;
   customerId: string | null;
   packageId: string;
+  siteId?: string;
+  routerId?: string;
   voucherCode: string | null;
   paymentType?: 'Voucher' | 'PPPoE' | 'Agent Batch';
   checked?: boolean;
@@ -260,7 +264,6 @@ export interface PppoeUser {
   id: string;
   tenantId: string;
   username: string;
-  password: string;
   fullName: string;
   phone: string;
   packageId: string;

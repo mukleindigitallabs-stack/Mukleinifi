@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, CheckCircle2, Download, Plus } from 'lucide-react';
+import { Check, CheckCircle2, Download, Plus, XCircle } from 'lucide-react';
 import type {
   HotspotSite,
   InternetPackage,
@@ -19,6 +19,8 @@ interface PaymentsViewProps {
   sites: HotspotSite[];
   routers: MikroTikRouter[];
   vouchers: Voucher[];
+  initialPackageId?: string;
+  initialShowForm?: boolean;
   onRecordPayment: (input: {
     tenantId: string;
     method: PaymentMethod;
@@ -28,8 +30,9 @@ interface PaymentsViewProps {
     siteId: string;
     routerId: string;
     existingVoucherCode?: string;
-  }) => Promise<{ payment: PaymentRecord; voucherCode: string }>;
+  }) => Promise<{ payment: PaymentRecord; voucherCode: string | null }>;
   onVerifyPending: (paymentId: string) => void;
+  onMarkPendingFailed: (paymentId: string) => void;
 }
 
 export const PaymentsView: React.FC<PaymentsViewProps> = ({
@@ -39,20 +42,23 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   sites,
   routers,
   vouchers,
+  initialPackageId,
+  initialShowForm = false,
   onRecordPayment,
   onVerifyPending,
+  onMarkPendingFailed,
 }) => {
-  const [showForm, setShowForm] = useState(false);
+  const [showForm, setShowForm] = useState(initialShowForm);
   const [statusTab, setStatusTab] = useState<'Confirmed' | 'Pending' | 'Failed'>('Confirmed');
   const [searchQuery, setSearchQuery] = useState('');
   const [perPage, setPerPage] = useState(10);
   const [submitting, setSubmitting] = useState(false);
-  const [banner, setBanner] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{ type: 'success' | 'pending' | 'error'; text: string } | null>(null);
 
   const [method, setMethod] = useState<PaymentMethod>('MTN Mobile Money');
   const [phone, setPhone] = useState('+256 772 ');
   const [customerName, setCustomerName] = useState('');
-  const [packageId, setPackageId] = useState(packages[0]?.id || '');
+  const [packageId, setPackageId] = useState(initialPackageId || packages[0]?.id || '');
   const [siteId, setSiteId] = useState(sites[0]?.id || '');
   const [routerId, setRouterId] = useState(routers[0]?.id || '');
   const [existingVoucherCode, setExistingVoucherCode] = useState('');
@@ -124,10 +130,24 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
       setShowForm(false);
       setCustomerName('');
       setExistingVoucherCode('');
-      setStatusTab('Confirmed');
-      setBanner(
-        `Payment ${res.payment.reference} confirmed (${formatUgx(res.payment.amountUgx, tenant.currency)}). Linked to voucher ${res.voucherCode}.`,
-      );
+      if (res.payment.status === 'Pending') {
+        setStatusTab('Pending');
+        setBanner({
+          type: 'pending',
+          text: `Payment ${res.payment.reference} is pending verification. No voucher has been issued yet.`,
+        });
+      } else {
+        setStatusTab('Confirmed');
+        setBanner({
+          type: 'success',
+          text: `Payment ${res.payment.reference} confirmed (${formatUgx(res.payment.amountUgx, tenant.currency)}). Linked to voucher ${res.voucherCode || '—'}.`,
+        });
+      }
+    } catch (error) {
+      setBanner({
+        type: 'error',
+        text: error instanceof Error ? error.message : 'Payment could not be recorded. Please try again.',
+      });
     } finally {
       setSubmitting(false);
     }
@@ -215,8 +235,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
       </div>
 
       {banner && (
-        <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
-          <span>{banner}</span>
+        <div className={`flex items-center justify-between rounded-lg border px-4 py-3 text-xs font-medium ${banner.type === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : banner.type === 'pending' ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-red-200 bg-red-50 text-red-800'}`}>
+          <span>{banner.text}</span>
           <button type="button" onClick={() => setBanner(null)} className="underline">
             Dismiss
           </button>
@@ -225,7 +245,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
 
       {showForm && (
         <form onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-          <h2 className="text-base font-semibold text-slate-900">Record or Initiate Mobile Money Payment</h2>
+          <h2 className="text-base font-semibold text-slate-900">Record a Payment</h2>
+          <p className="text-xs text-slate-500">Cash is confirmed when recorded. This workspace does not yet send mobile-money prompts; those entries stay pending until you verify receipt and issue access.</p>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Payment Channel</label>
@@ -321,7 +342,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
               disabled={submitting}
               className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
             >
-              {submitting ? 'Processing...' : method === 'Manual Cash' ? 'Record Cash Payment' : 'Initiate & Verify Payment'}
+              {submitting ? 'Processing...' : method === 'Manual Cash' ? 'Record Cash Payment' : 'Create Pending Payment'}
             </button>
           </div>
         </form>
@@ -403,14 +424,32 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                       </td>
                       <td className="px-5 py-3.5 text-right">
                         {p.status === 'Pending' ? (
-                          <button
-                            type="button"
-                            onClick={() => onVerifyPending(p.id)}
-                            className="inline-flex items-center gap-1 rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700 whitespace-nowrap"
-                          >
-                            <CheckCircle2 className="h-3 w-3" />
-                            <span>Verify &amp; Issue</span>
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const verified = window.confirm(`Confirm that you have received UGX ${p.amountUgx.toLocaleString()} for ${p.reference}. This will issue or link the voucher.`);
+                                if (verified) onVerifyPending(p.id);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-teal-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-teal-700 whitespace-nowrap"
+                              title="Verify payment receipt, then issue access"
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              <span>Confirm &amp; Issue</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const failed = window.confirm(`Mark payment ${p.reference} as failed? No voucher will be issued.`);
+                                if (failed) onMarkPendingFailed(p.id);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap"
+                              title="Mark payment as failed"
+                            >
+                              <XCircle className="h-3 w-3" />
+                              <span>Failed</span>
+                            </button>
+                          </div>
                         ) : (
                           <span className="text-[11px] text-slate-400">{p.method}</span>
                         )}

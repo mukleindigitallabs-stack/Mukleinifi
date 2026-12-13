@@ -1,23 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createUserWithEmailAndPassword, sendPasswordResetEmail, signInWithEmailAndPassword, updateProfile } from 'firebase/auth';
 import {
   Building2,
   ChevronDown,
-  Cloud,
   Eye,
   EyeOff,
   Headphones,
   LifeBuoy,
   Menu,
   MessageCircle,
+  Monitor,
   Phone,
   Router,
   Search,
   Settings,
-  ShieldCheck,
+  Sun,
   Ticket,
+  Moon,
+  UserRound,
+  BookOpen,
+  LogOut,
+  Users,
   X,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
+import { AccountAccessPage } from './components/AccountAccessPage';
+import { LandingPage } from './components/LandingPage';
 import {
   BillingSubscriptionView,
   InvoicesReceiptsView,
@@ -69,8 +77,11 @@ import { MENU } from './config/sidebarMenu';
 import { PrivacyProvider, usePrivacy } from './context/PrivacyContext';
 import { createDefaultTenantSettings } from './data/seedData';
 import { useMukleinifiStore } from './store/useMukleinifiStore';
+import { auth } from './firebase';
 
-function AppShell() {
+type AppPage = 'landing' | 'account' | 'workspace';
+
+function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: AppPage) => void }) {
   const {
     store,
     currentUser,
@@ -96,6 +107,7 @@ function AppShell() {
     updateCustomerStatus,
     recordPaymentAndLinkVoucher,
     verifyPendingPayment,
+    failPendingPayment,
     captivePortalLogin,
     createIpBinding,
     deleteIpBinding,
@@ -145,6 +157,7 @@ function AppShell() {
   const { hideAmounts, toggleHideAmounts } = usePrivacy();
 
   const [activeId, setActiveId] = useState<string>('dashboard');
+  const [sellPackageId, setSellPackageId] = useState<string | undefined>();
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId | undefined>(undefined);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -154,8 +167,26 @@ function AppShell() {
   const [searchFocused, setSearchFocused] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
+  const [appearance, setAppearance] = useState<'light' | 'dark' | 'system'>(() => {
+    try {
+      return (localStorage.getItem('mukleinifi_appearance') as 'light' | 'dark' | 'system') || 'system';
+    } catch {
+      return 'system';
+    }
+  });
   const headerRightRef = useRef<HTMLDivElement>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const applyAppearance = () => {
+      document.documentElement.dataset.theme =
+        appearance === 'system' ? (media.matches ? 'dark' : 'light') : appearance;
+    };
+    applyAppearance();
+    media.addEventListener('change', applyAppearance);
+    return () => media.removeEventListener('change', applyAppearance);
+  }, [appearance]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -401,6 +432,15 @@ function AppShell() {
     setAvatarMenuOpen(false);
   };
 
+  const handleSellPackage = (packageId: string) => {
+    setSellPackageId(packageId);
+    handleNavigate('payments');
+  };
+
+  useEffect(() => {
+    if (activeId === 'payments' && sellPackageId) setSellPackageId(undefined);
+  }, [activeId, sellPackageId]);
+
   // Live Global Search index across routes, customers, vouchers, and routers
   const globalSearchResults = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
@@ -486,6 +526,38 @@ function AppShell() {
 
     return results.slice(0, 10);
   }, [globalQuery, tenantCustomers, tenantPackages, tenantRouters, tenantVouchers]);
+
+  if (page === 'landing') {
+    return <LandingPage onGetStarted={() => onPageChange('account')} />;
+  }
+
+  if (page === 'account') {
+    return (
+      <AccountAccessPage
+        onBack={() => onPageChange('landing')}
+        onCreateAccount={async ({ email, firstName, lastName, password }) => {
+          const fullName = `${firstName} ${lastName}`.trim();
+          const credential = await createUserWithEmailAndPassword(auth, email, password);
+          await updateProfile(credential.user, { displayName: fullName });
+          registerOperatorTenant({
+            businessName: `${fullName} Network`,
+            ownerName: fullName,
+            email,
+            phone: '',
+            city: 'Kampala',
+            siteName: 'Main Site',
+            plan: 'Starter',
+          });
+          onPageChange('workspace');
+        }}
+        onLogin={async (email, password) => {
+          await signInWithEmailAndPassword(auth, email, password);
+          onPageChange('workspace');
+        }}
+        onResetPassword={(email) => sendPasswordResetEmail(auth, email)}
+      />
+    );
+  }
 
   const avatarInitial =
     (activeTenant.name || currentUser.name || 'M').trim().charAt(0).toUpperCase() || 'M';
@@ -697,26 +769,36 @@ function AppShell() {
 
                 {avatarMenuOpen && (
                   <div className="absolute right-0 top-full mt-1.5 w-60 rounded-xl border border-slate-200 bg-white p-2 shadow-lg z-30">
-                    <div className="px-3 py-2 border-b border-slate-100">
-                      <div className="truncate text-xs font-semibold text-slate-900">
-                        {currentUser.name}
-                      </div>
-                      <div className="truncate text-[11px] text-slate-500">
-                        {currentUser.role} · {activeTenant.name}
-                      </div>
+                    <button
+                      type="button"
+                      onClick={() => handleNavigate('settings')}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <UserRound className="h-3.5 w-3.5 text-slate-500" />
+                      <span>My Profile</span>
+                    </button>
+                    <div className="my-1 flex items-center justify-center gap-1 border-y border-slate-100 py-1.5" aria-label="Appearance">
+                      {([
+                        { id: 'light', label: 'Light appearance', Icon: Sun },
+                        { id: 'dark', label: 'Dark appearance', Icon: Moon },
+                        { id: 'system', label: 'System appearance', Icon: Monitor },
+                      ] as const).map(({ id, label, Icon }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-label={label}
+                          aria-pressed={appearance === id}
+                          onClick={() => {
+                            setAppearance(id);
+                            try { localStorage.setItem('mukleinifi_appearance', id); } catch { /* Ignore storage errors */ }
+                          }}
+                          className={`flex h-8 w-10 items-center justify-center rounded-md transition-colors ${appearance === id ? 'bg-teal-50 text-teal-700' : 'text-slate-500 hover:bg-slate-50'}`}
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                        </button>
+                      ))}
                     </div>
-                    <div className="mt-1 space-y-0.5 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAvatarMenuOpen(false);
-                          setAuthModalOpen(true);
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50"
-                      >
-                        <Cloud className="h-3.5 w-3.5 text-teal-600" />
-                        <span>Cloud Backup &amp; Sync</span>
-                      </button>
+                    <div className="space-y-0.5 text-xs">
                       <button
                         type="button"
                         onClick={() => handleNavigate('settings')}
@@ -727,19 +809,40 @@ function AppShell() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleNavigate('staff-access')}
+                        onClick={() => handleNavigate('system-users')}
                         className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50"
                       >
-                        <ShieldCheck className="h-3.5 w-3.5 text-slate-500" />
-                        <span>Access Roles</span>
+                        <Users className="h-3.5 w-3.5 text-slate-500" />
+                        <span>System Users</span>
                       </button>
+                      <a
+                        href="/README.md"
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() => setAvatarMenuOpen(false)}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-slate-700 hover:bg-slate-50"
+                      >
+                        <BookOpen className="h-3.5 w-3.5 text-slate-500" />
+                        <span>Documentation</span>
+                      </a>
                       <button
                         type="button"
                         onClick={() => handleNavigate('support-tickets')}
                         className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50"
                       >
                         <Headphones className="h-3.5 w-3.5 text-slate-500" />
-                        <span>Support Tickets</span>
+                        <span>Contact Support</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAvatarMenuOpen(false);
+                          void signOutGoogle();
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-slate-700 hover:bg-slate-50"
+                      >
+                        <LogOut className="h-3.5 w-3.5 text-slate-500" />
+                        <span>Sign out</span>
                       </button>
                     </div>
                   </div>
@@ -875,9 +978,11 @@ function AppShell() {
               tenant={activeTenant}
               packages={tenantPackages}
               vouchers={tenantVouchers}
+              portalDomainSlug={activeSettings.portalDomainSlug}
               onCreatePackage={createPackage}
               onUpdatePackage={updatePackage}
               onDeletePackage={deletePackage}
+              onSellPackage={handleSellPackage}
             />
           )}
 
@@ -909,8 +1014,11 @@ function AppShell() {
               sites={tenantSites}
               routers={tenantRouters}
               vouchers={tenantVouchers}
+              initialPackageId={sellPackageId}
+              initialShowForm={Boolean(sellPackageId)}
               onRecordPayment={recordPaymentAndLinkVoucher}
               onVerifyPending={verifyPendingPayment}
+              onMarkPendingFailed={failPendingPayment}
             />
           )}
 
@@ -1189,9 +1297,6 @@ function AppShell() {
 }
 
 export default function App() {
-  return (
-    <PrivacyProvider>
-      <AppShell />
-    </PrivacyProvider>
-  );
+  const [page, setPage] = useState<AppPage>('landing');
+  return <PrivacyProvider><AppShell page={page} onPageChange={setPage} /></PrivacyProvider>;
 }

@@ -96,7 +96,13 @@ function mergeWithDefaults(parsed: Partial<MukleinifiStore>): MukleinifiStore {
     radiusLogs: Array.isArray(parsed.radiusLogs) ? parsed.radiusLogs : INITIAL_MUKLEINIFI_STORE.radiusLogs,
     auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : INITIAL_MUKLEINIFI_STORE.auditLogs,
     ipBindings: Array.isArray(parsed.ipBindings) ? parsed.ipBindings : INITIAL_MUKLEINIFI_STORE.ipBindings,
-    pppoeUsers: Array.isArray(parsed.pppoeUsers) ? parsed.pppoeUsers : INITIAL_MUKLEINIFI_STORE.pppoeUsers,
+    pppoeUsers: Array.isArray(parsed.pppoeUsers)
+      ? parsed.pppoeUsers.map((user) => {
+          const safeUser = { ...user } as PppoeUser & { password?: string };
+          delete safeUser.password;
+          return safeUser;
+        })
+      : INITIAL_MUKLEINIFI_STORE.pppoeUsers,
     blockedDevices: Array.isArray(parsed.blockedDevices) ? parsed.blockedDevices : INITIAL_MUKLEINIFI_STORE.blockedDevices,
     loyaltyTransactions: Array.isArray(parsed.loyaltyTransactions) ? parsed.loyaltyTransactions : INITIAL_MUKLEINIFI_STORE.loyaltyTransactions,
     feedbacks: Array.isArray(parsed.feedbacks) ? parsed.feedbacks : INITIAL_MUKLEINIFI_STORE.feedbacks,
@@ -404,7 +410,6 @@ export function useMukleinifiStore() {
         host: input.host.trim(),
         apiPort: Number(input.apiPort) || 8728,
         apiUsername: input.apiUsername.trim() || 'mukleinifi-api',
-        credentialEncrypted: true,
         integrationMode: input.integrationMode,
         nasIdentifier: input.nasIdentifier.trim() || `nas-${Date.now().toString(36)}`,
         radiusEnabled: input.integrationMode !== 'RouterOS API',
@@ -480,7 +485,9 @@ export function useMukleinifiStore() {
               routerName: target.name,
               type: data.ok ? ('Connectivity Test' as const) : ('Error' as const),
               message: data.ok
-                ? `RouterOS API responded in ${data.latencyMs}ms (${data.identity}, ${data.rosVersion})`
+                ? data.simulated
+                  ? `RouterOS lab simulator responded in ${data.latencyMs}ms (${data.identity}, ${data.rosVersion})`
+                  : `TCP port ${target.apiPort} reachable in ${data.latencyMs}ms; RouterOS authentication was not tested.`
                 : data.error || 'Connection refused',
               latencyMs: data.latencyMs,
               status: data.ok ? ('Success' as const) : ('Failed' as const),
@@ -510,10 +517,32 @@ export function useMukleinifiStore() {
       const resp = await fetch(`/v1/routers/${encodeURIComponent(routerId)}/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voucherCodes: codes }),
+        body: JSON.stringify({ voucherCodes: codes, host: target.host, isTestSimulator: target.isTestSimulator }),
       });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
       const nowIso = new Date().toISOString();
+
+      if (!resp.ok || data.ok !== true) {
+        const error = data.message || 'Voucher sync failed.';
+        setStore((prev) => ({
+          ...prev,
+          routers: prev.routers.map((r) => r.id === routerId ? { ...r, syncError: error } : r),
+          routerEvents: [{
+            id: `evt_${Date.now()}`,
+            tenantId: target.tenantId,
+            routerId: target.id,
+            routerName: target.name,
+            type: 'Error',
+            message: error,
+            status: 'Failed',
+            timestamp: nowIso,
+          }, ...prev.routerEvents].slice(0, 60),
+          auditLogs: appendAudit(prev, currentUser.name, 'Failed voucher sync', `${target.name} · ${error}`, target.tenantId),
+        }));
+        return { ok: false, syncedCount: 0, error };
+      }
+
+      const syncedCodes = new Set(codes);
 
       setStore((prev) => ({
         ...prev,
@@ -521,7 +550,7 @@ export function useMukleinifiStore() {
           r.id === routerId ? { ...r, lastSyncedAt: nowIso, syncError: null } : r,
         ),
         vouchers: prev.vouchers.map((v) =>
-          v.routerId === routerId && v.status !== 'Revoked'
+          v.routerId === routerId && syncedCodes.has(v.code) && v.status !== 'Revoked'
             ? { ...v, syncedToMikrotik: true, syncedAt: v.syncedAt || nowIso }
             : v,
         ),
@@ -550,7 +579,7 @@ export function useMukleinifiStore() {
         ),
       }));
 
-      return data;
+      return { ...data, ok: true, syncedCount: Number(data.syncedCount) || 0 };
     },
     [appendAudit, currentUser.name, store.routers, store.vouchers],
   );
@@ -771,7 +800,7 @@ export function useMukleinifiStore() {
               ...v,
               status: 'Active',
               activatedAt: nowIso,
-              expiresAt: new Date(Date.now() + pkg.validityHours * 3_600_000).toISOString(),
+              expiresAt: v.expiresAt || new Date(Date.now() + pkg.validityHours * 3_600_000).toISOString(),
             };
           }
           return { ...v, status: nextStatus };
@@ -842,6 +871,7 @@ export function useMukleinifiStore() {
 
       const nowIso = new Date().toISOString();
       let reference = `CASH-${Math.floor(100000 + Math.random() * 900000)}`;
+      let paymentStatus: PaymentRecord['status'] = 'Confirmed';
 
       if (input.method !== 'Manual Cash') {
         const resp = await fetch('/v1/payments/initiate', {
@@ -854,8 +884,12 @@ export function useMukleinifiStore() {
             packageId: pkg.id,
           }),
         });
-        const resData = await resp.json();
+        const resData = await resp.json().catch(() => ({}));
+        if (!resp.ok || resData.ok !== true) {
+          throw new Error(resData.message || 'Unable to initiate mobile-money verification.');
+        }
         if (resData.reference) reference = resData.reference;
+        paymentStatus = resData.status === 'Confirmed' ? 'Confirmed' : 'Pending';
       }
 
       const existingCodes = new Set(store.vouchers.map((v) => v.code));
@@ -865,7 +899,7 @@ export function useMukleinifiStore() {
       const saleChannel: Voucher['saleChannel'] =
         input.method === 'Manual Cash' ? 'Walk-in Sales' : 'Online Sales';
 
-      if (!voucherCode) {
+      if (paymentStatus === 'Confirmed' && !voucherCode) {
         voucherCode = generateRandomCode('MKP', existingCodes);
         createdVoucher = {
           id: `vch_${Date.now().toString(36)}`,
@@ -882,7 +916,9 @@ export function useMukleinifiStore() {
           syncedAt: nowIso,
           createdAt: nowIso,
           activatedAt: null,
-          expiresAt: null,
+          expiresAt: pkg.billingStartsOn === 'Upon Payment'
+            ? new Date(Date.now() + pkg.validityHours * 3_600_000).toISOString()
+            : null,
           dataUsedMb: 0,
           customerPhone: input.phone.trim(),
           paymentId,
@@ -906,17 +942,21 @@ export function useMukleinifiStore() {
         customerName: input.customerName.trim() || existingCustomer?.name || 'Hotspot Customer',
         customerId: existingCustomer?.id || null,
         packageId: pkg.id,
-        voucherCode,
+        siteId: input.siteId,
+        routerId: input.routerId,
+        voucherCode: voucherCode || null,
         paymentType: 'Voucher',
-        checked: true,
-        status: 'Confirmed',
-        recordedBy: input.method === 'Manual Cash' ? currentUser.name : 'Mobile Money Gateway',
+        checked: paymentStatus === 'Confirmed',
+        status: paymentStatus,
+        recordedBy: input.method === 'Manual Cash' ? currentUser.name : 'Pending mobile-money verification',
         createdAt: nowIso,
-        verifiedAt: nowIso,
+        verifiedAt: paymentStatus === 'Confirmed' ? nowIso : null,
       };
 
       setStore((prev) => {
-        const updatedCustomers = existingCustomer
+        const updatedCustomers = paymentStatus !== 'Confirmed'
+          ? prev.customers
+          : existingCustomer
           ? prev.customers.map((c) =>
               c.id === existingCustomer.id
                 ? {
@@ -950,7 +990,9 @@ export function useMukleinifiStore() {
               ...prev.customers,
             ];
 
-        const updatedVouchers = createdVoucher
+        const updatedVouchers = paymentStatus !== 'Confirmed'
+          ? prev.vouchers
+          : createdVoucher
           ? [createdVoucher, ...prev.vouchers]
           : prev.vouchers.map((v) =>
               v.code === voucherCode && v.tenantId === input.tenantId
@@ -966,14 +1008,14 @@ export function useMukleinifiStore() {
           auditLogs: appendAudit(
             prev,
             currentUser.name,
-            `Confirmed ${input.method} payment`,
-            `${reference} · UGX ${pkg.priceUgx.toLocaleString()} · ${voucherCode}`,
+            paymentStatus === 'Confirmed' ? `Confirmed ${input.method} payment` : `Started ${input.method} payment verification`,
+            `${reference} · UGX ${pkg.priceUgx.toLocaleString()}${voucherCode ? ` · ${voucherCode}` : ''}`,
             input.tenantId,
           ),
         };
       });
 
-      return { payment, voucher: createdVoucher, voucherCode };
+      return { payment, voucher: createdVoucher, voucherCode: voucherCode || null };
     },
     [appendAudit, currentUser.name, store.customers, store.packages, store.vouchers],
   );
@@ -983,14 +1025,21 @@ export function useMukleinifiStore() {
       const target = store.payments.find((p) => p.id === paymentId);
       if (!target || target.status === 'Confirmed') return;
       const nowIso = new Date().toISOString();
+      const pkg = store.packages.find((item) => item.id === target.packageId);
       const existingCodes = new Set(store.vouchers.map((v) => v.code));
-      const site = store.sites.find((s) => s.tenantId === target.tenantId);
-      const router = store.routers.find((r) => r.tenantId === target.tenantId);
+      const linkedVoucher = target.voucherCode
+        ? store.vouchers.find((v) => v.tenantId === target.tenantId && v.code === target.voucherCode && v.status === 'Unused')
+        : undefined;
+      const site = store.sites.find((s) => s.id === (linkedVoucher?.siteId || target.siteId))
+        || store.sites.find((s) => s.tenantId === target.tenantId);
+      const router = store.routers.find((r) => r.id === (linkedVoucher?.routerId || target.routerId))
+        || store.routers.find((r) => r.tenantId === target.tenantId);
 
-      let voucherCode = target.voucherCode;
+      let voucherCode = linkedVoucher?.code || '';
       let newVoucher: Voucher | null = null;
 
-      if (!voucherCode && site && router) {
+      if (!voucherCode) {
+        if (!site || !router) return;
         voucherCode = generateRandomCode('MKM', existingCodes);
         newVoucher = {
           id: `vch_${Date.now().toString(36)}`,
@@ -1007,26 +1056,98 @@ export function useMukleinifiStore() {
           syncedAt: nowIso,
           createdAt: nowIso,
           activatedAt: null,
-          expiresAt: null,
+          expiresAt: pkg?.billingStartsOn === 'Upon Payment'
+            ? new Date(Date.now() + pkg.validityHours * 3_600_000).toISOString()
+            : null,
           dataUsedMb: 0,
           customerPhone: target.phone,
           paymentId: target.id,
         };
       }
 
+      const existingCustomer = store.customers.find(
+        (customer) => customer.tenantId === target.tenantId
+          && customer.phone.replace(/\s+/g, '') === target.phone.replace(/\s+/g, ''),
+      );
+      const earnedPoints = pkg ? Math.max(5, Math.round(pkg.priceUgx / 100)) : 0;
+      const newCustomerId = !existingCustomer && pkg ? `cus_${Date.now().toString(36)}` : null;
+      const customerCode = existingCustomer?.usernameCode
+        || (pkg ? `MK${String(store.customers.length + 1).padStart(3, '0')}` : undefined);
+
       setStore((prev) => ({
         ...prev,
         payments: prev.payments.map((p) =>
           p.id === paymentId
-            ? { ...p, status: 'Confirmed', checked: true, verifiedAt: nowIso, voucherCode: voucherCode || p.voucherCode }
+            ? {
+                ...p,
+                status: 'Confirmed',
+                checked: true,
+                verifiedAt: nowIso,
+                recordedBy: currentUser.name,
+                voucherCode,
+                customerId: existingCustomer?.id || newCustomerId || p.customerId,
+                userCode: customerCode || p.userCode,
+              }
             : p,
         ),
-        vouchers: newVoucher ? [newVoucher, ...prev.vouchers] : prev.vouchers,
-        auditLogs: appendAudit(prev, currentUser.name, 'Verified pending payment', target.reference, target.tenantId),
+        vouchers: newVoucher
+          ? [newVoucher, ...prev.vouchers]
+          : prev.vouchers.map((voucher) => voucher.id === linkedVoucher?.id
+            ? { ...voucher, paymentId: target.id, customerPhone: target.phone, saleChannel: 'Online Sales' }
+            : voucher),
+        customers: existingCustomer && pkg
+          ? prev.customers.map((customer) => customer.id === existingCustomer.id
+            ? {
+                ...customer,
+                status: 'Active',
+                totalSpentUgx: customer.totalSpentUgx + target.amountUgx,
+                vouchersCount: customer.vouchersCount + 1,
+                loyaltyPoints: (customer.loyaltyPoints || 0) + earnedPoints,
+                lastSeenAt: nowIso,
+              }
+            : customer)
+          : !existingCustomer && pkg
+            ? [{
+                id: newCustomerId || `cus_${Date.now().toString(36)}`,
+                tenantId: target.tenantId,
+                usernameCode: customerCode || `MK${String(prev.customers.length + 1).padStart(3, '0')}`,
+                name: target.customerName || 'Hotspot Customer',
+                phone: target.phone,
+                email: '',
+                siteId: site?.id || '',
+                status: 'Active' as const,
+                macAddresses: [],
+                totalSpentUgx: target.amountUgx,
+                totalDataMb: 0,
+                vouchersCount: 1,
+                loyaltyPoints: earnedPoints,
+                createdAt: nowIso,
+                lastSeenAt: nowIso,
+              }, ...prev.customers]
+            : prev.customers,
+        auditLogs: appendAudit(
+          prev,
+          currentUser.name,
+          'Verified pending payment and issued access',
+          `${target.reference} · ${voucherCode}`,
+          target.tenantId,
+        ),
       }));
     },
-    [appendAudit, currentUser.name, store.payments, store.routers, store.sites, store.vouchers],
+    [appendAudit, currentUser.name, store.customers, store.packages, store.payments, store.routers, store.sites, store.vouchers],
   );
+
+  const failPendingPayment = useCallback((paymentId: string) => {
+    const target = store.payments.find((payment) => payment.id === paymentId);
+    if (!target || target.status !== 'Pending') return;
+    setStore((prev) => ({
+      ...prev,
+      payments: prev.payments.map((payment) => payment.id === paymentId
+        ? { ...payment, status: 'Failed', checked: true, recordedBy: currentUser.name }
+        : payment),
+      auditLogs: appendAudit(prev, currentUser.name, 'Marked pending payment as failed', target.reference, target.tenantId),
+    }));
+  }, [appendAudit, currentUser.name, store.payments]);
 
   const captivePortalLogin = useCallback(
     (input: { tenantId: string; code: string; password?: string; macAddress?: string }) => {
@@ -1177,13 +1298,31 @@ export function useMukleinifiStore() {
   }, []);
 
   const refreshPppoeStatuses = useCallback((tenantId: string) => {
+    const nowMs = Date.now();
     setStore((prev) => ({
       ...prev,
-      pppoeUsers: prev.pppoeUsers.map((u) =>
-        u.tenantId === tenantId && u.status === 'Active'
-          ? { ...u, online: true, rxMb: u.rxMb + 48, txMb: u.txMb + 12 }
-          : u,
-      ),
+      pppoeUsers: prev.pppoeUsers.map((user) => {
+        if (user.tenantId !== tenantId || user.status === 'Suspended') return user;
+        const recentLog = prev.radiusLogs
+          .filter((log) => log.tenantId === tenantId && log.username.toLowerCase() === user.username.toLowerCase())
+          .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())[0];
+
+        if (recentLog) {
+          const logAgeMs = nowMs - new Date(recentLog.timestamp).getTime();
+          const logShowsOnline = recentLog.statusType === 'Start' || recentLog.statusType === 'Interim-Update';
+          return {
+            ...user,
+            online: logShowsOnline && logAgeMs <= 15 * 60_000 && user.status === 'Active',
+            rxMb: recentLog.inputOctetsMb,
+            txMb: recentLog.outputOctetsMb,
+          };
+        }
+
+        if (user.status === 'Active' && user.expiresAt && new Date(user.expiresAt).getTime() <= nowMs) {
+          return { ...user, status: 'Expired', online: false };
+        }
+        return user;
+      }),
     }));
   }, []);
 
@@ -1800,6 +1939,7 @@ export function useMukleinifiStore() {
     updateCustomerStatus,
     recordPaymentAndLinkVoucher,
     verifyPendingPayment,
+    failPendingPayment,
     captivePortalLogin,
     createIpBinding,
     deleteIpBinding,

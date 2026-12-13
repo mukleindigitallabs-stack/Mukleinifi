@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Gift, Megaphone, ShieldCheck, Smartphone, Star, Wifi } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Copy, Gift, Megaphone, Search, Star, X } from 'lucide-react';
 import type {
   ActiveSession,
   CustomerFeedback,
@@ -9,7 +9,6 @@ import type {
   PaymentMethod,
   PaymentRecord,
   PortalAdvertisement,
-  PortalTemplateId,
   Tenant,
   TenantSettings,
   Voucher,
@@ -37,21 +36,10 @@ interface CaptivePortalViewProps {
     packageId: string;
     siteId: string;
     routerId: string;
-  }) => Promise<{ payment: PaymentRecord; voucherCode: string }>;
+  }) => Promise<{ payment: PaymentRecord; voucherCode: string | null }>;
   onDisconnectSession: (sessionId: string) => void;
   onSubmitFeedback: (input: Omit<CustomerFeedback, 'id' | 'createdAt' | 'reviewed'>) => void;
 }
-
-const THEME_STYLES: Record<PortalTemplateId, { card: string; heading: string; sub: string; border: string }> = {
-  default: { card: 'bg-white border-slate-200', heading: 'text-slate-900', sub: 'text-slate-500', border: 'border-slate-100' },
-  dark: { card: 'bg-slate-900 border-slate-700 text-slate-100', heading: 'text-white', sub: 'text-slate-400', border: 'border-slate-800' },
-  'midnight-gold': { card: 'bg-slate-950 border-amber-500/40 text-slate-100', heading: 'text-amber-300', sub: 'text-slate-400', border: 'border-slate-800' },
-  'ocean-blue': { card: 'bg-sky-950 border-sky-500/40 text-white', heading: 'text-sky-100', sub: 'text-sky-300', border: 'border-sky-900' },
-  sunset: { card: 'bg-rose-950 border-orange-400/40 text-white', heading: 'text-orange-200', sub: 'text-rose-200/80', border: 'border-rose-900' },
-  forest: { card: 'bg-emerald-950 border-emerald-500/40 text-white', heading: 'text-emerald-100', sub: 'text-emerald-300', border: 'border-emerald-900' },
-  'royal-purple': { card: 'bg-slate-950 border-violet-500/40 text-white', heading: 'text-violet-200', sub: 'text-slate-400', border: 'border-violet-900' },
-  'ruby-rose': { card: 'bg-white border-rose-200 text-slate-900', heading: 'text-rose-950', sub: 'text-slate-500', border: 'border-rose-100' },
-};
 
 export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
   tenant,
@@ -67,16 +55,38 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
   onSubmitFeedback,
 }) => {
   const [selectedSiteId, setSelectedSiteId] = useState(sites[0]?.id || '');
-  const [portalTab, setPortalTab] = useState<'voucher' | 'buy'>('voucher');
+  const [portalTab, setPortalTab] = useState<'voucher' | 'buy'>(() => new URLSearchParams(window.location.search).has('packageId') ? 'buy' : 'voucher');
   const [code, setCode] = useState('');
-  const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [purchaseNotice, setPurchaseNotice] = useState<string | null>(null);
 
-  const [selectedPkgId, setSelectedPkgId] = useState(packages.find((p) => p.active)?.id || packages[0]?.id || '');
+  const [selectedPkgId, setSelectedPkgId] = useState(() => {
+    const requestedPackageId = new URLSearchParams(window.location.search).get('packageId');
+    return packages.find((pkg) => pkg.id === requestedPackageId && pkg.active)?.id
+      || packages.find((pkg) => pkg.active)?.id
+      || packages[0]?.id
+      || '';
+  });
   const [payMethod, setPayMethod] = useState<'MTN Mobile Money' | 'Airtel Money'>('MTN Mobile Money');
   const [phone, setPhone] = useState('+256 772 ');
   const [buyerName, setBuyerName] = useState('');
   const [purchasing, setPurchasing] = useState(false);
+  const [showUsageLookup, setShowUsageLookup] = useState(false);
+  const [showMyVoucherHint, setShowMyVoucherHint] = useState(false);
+  const [usageCode, setUsageCode] = useState('');
+  const [usageResult, setUsageResult] = useState<Voucher | null>(null);
+  const [deviceId] = useState(() => {
+    const key = `mukleinifi_portal_device_${tenant.id}`;
+    try {
+      const stored = localStorage.getItem(key);
+      if (stored) return stored;
+      const generated = Array.from({ length: 6 }, () => Math.floor(Math.random() * 256).toString(16).padStart(2, '0')).join(':').toUpperCase();
+      localStorage.setItem(key, generated);
+      return generated;
+    } catch {
+      return 'AVAILABLE WHEN DEVICE STORAGE IS ENABLED';
+    }
+  });
 
   const [showFeedbackBox, setShowFeedbackBox] = useState(false);
   const [fbName, setFbName] = useState('');
@@ -100,16 +110,7 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
     [packages],
   );
   const freeTrialPkg = useMemo(() => packages.find((p) => p.isFreeTrial && p.active), [packages]);
-  const readyVouchers = useMemo(
-    () => vouchers.filter((v) => v.status === 'Unused' && v.syncedToMikrotik).slice(0, 4),
-    [vouchers],
-  );
   const activeAds = useMemo(() => advertisements.filter((a) => a.active), [advertisements]);
-  const theme = THEME_STYLES[settings.portalTemplate] || THEME_STYLES.default;
-  const isDarkTheme =
-    settings.portalTemplate !== 'default' &&
-    settings.portalTemplate !== 'ocean-blue' &&
-    settings.portalTemplate !== 'ruby-rose';
 
   const handleVoucherSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -118,7 +119,7 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
       setError('Enter your hotspot voucher code.');
       return;
     }
-    const res = onVoucherLogin({ tenantId: tenant.id, code, password: pin });
+    const res = onVoucherLogin({ tenantId: tenant.id, code });
     if (!res.ok) {
       setError(res.error);
       return;
@@ -141,6 +142,10 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
         siteId: activeSite?.id || '',
         routerId: siteRouter.id,
       });
+      if (!paymentRes.voucherCode) {
+        setError('A voucher could not be issued for this free-trial package. Please contact the hotspot operator.');
+        return;
+      }
       const loginRes = onVoucherLogin({ tenantId: tenant.id, code: paymentRes.voucherCode });
       if (loginRes.ok) {
         setConnectedSession({
@@ -157,6 +162,7 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
   const handleBuyAndConnect = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setPurchaseNotice(null);
     const pkgId = selectedPkgId || visiblePackages[0]?.id;
     const siteRouter = routers.find((r) => r.siteId === activeSite?.id) || routers[0];
     if (!pkgId || !siteRouter || !phone.trim()) {
@@ -175,6 +181,11 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
         routerId: siteRouter.id,
       });
 
+      if (paymentRes.payment.status !== 'Confirmed' || !paymentRes.voucherCode) {
+        setPurchaseNotice(`Payment ${paymentRes.payment.reference} is pending. This network has not connected a mobile-money prompt yet. Contact the operator to verify payment and issue your voucher.`);
+        return;
+      }
+
       const loginRes = onVoucherLogin({ tenantId: tenant.id, code: paymentRes.voucherCode });
       if (loginRes.ok) {
         setConnectedSession({
@@ -185,6 +196,8 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
       } else {
         setError(loginRes.error);
       }
+    } catch (purchaseError) {
+      setError(purchaseError instanceof Error ? purchaseError.message : 'Payment could not be started. Please try again.');
     } finally {
       setPurchasing(false);
     }
@@ -198,445 +211,87 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Hotspot Captive Portal</h1>
-          <p className="mt-1 text-sm text-slate-500">
-            Live customer splash screen · Template: <span className="font-semibold capitalize">{settings.portalTemplate}</span> ·{' '}
-            <span className="font-mono text-xs">https://{settings.portalDomainSlug || tenant.slug}.mukleinifi.ug</span>
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Captive Portal Preview</h1>
+          <p className="mt-1 text-sm text-slate-500">{activeSite?.name || tenant.name} · {settings.portalTemplate} template · https://{settings.portalDomainSlug || tenant.slug}.mukleinifi.ug</p>
         </div>
-
-        <div className="flex items-center gap-2">
-          <label className="text-xs font-medium text-slate-600">Preview Site:</label>
-          <select
-            value={activeSite?.id || ''}
-            onChange={(e) => setSelectedSiteId(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-teal-600 focus:outline-none"
-          >
-            {sites.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
+        <label className="flex items-center gap-2 text-xs font-medium text-slate-600">Preview site
+          <select value={activeSite?.id || ''} onChange={(event) => setSelectedSiteId(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900">
+            {sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
           </select>
-        </div>
+        </label>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-        <div className={`lg:col-span-7 rounded-2xl border p-6 sm:p-8 ${theme.card}`}>
-          <div className={`flex items-center justify-between border-b pb-5 ${theme.border}`}>
-            <img
-              src={
-                settings.logoDataUrl
-                  ? settings.logoDataUrl
-                  : isDarkTheme
-                    ? '/assets/aistudio/mukleinifi-logo-horizontal-dark_c6648f0e.png'
-                    : '/assets/aistudio/mukleinifi-logo-horizontal_af7652dd.png'
-              }
-              alt={settings.businessName || 'Mukleinifi Hotspot Billing'}
-              style={settings.portalLogoSizePx ? { height: `${settings.portalLogoSizePx}px` } : undefined}
-              className={settings.portalLogoSizePx ? 'w-auto object-contain' : 'h-9 w-auto object-contain'}
-              referrerPolicy="no-referrer"
-            />
-            <div className="text-right">
-              <div className={`text-xs font-semibold ${theme.heading}`}>
-                {activeSite?.portalTitle || settings.businessName}
-              </div>
-              <div className={`text-[11px] ${theme.sub}`}>{activeSite?.location || tenant.city}</div>
+      <div className="flex justify-center rounded-2xl bg-slate-950 px-3 py-8 sm:py-10" style={{ backgroundImage: `radial-gradient(ellipse at top, ${settings.portalPrimaryColor || '#0d9488'}30, transparent 55%)` }}>
+        <section className="w-full max-w-[370px] overflow-hidden rounded-2xl border border-white/10 bg-[#171020] text-white shadow-2xl shadow-black/50">
+          {connectedSession ? <div className="space-y-4 p-5">
+            <div className="flex justify-center"><img src={settings.logoDataUrl || '/assets/aistudio/mukleinifi-logo-horizontal-dark_c6648f0e.png'} alt={settings.businessName || 'Mukleinifi'} className="h-12 max-w-[210px] object-contain" /></div>
+            <div className="rounded-xl border border-emerald-400/30 bg-emerald-400/10 p-4 text-center"><CheckCircle2 className="mx-auto h-7 w-7 text-emerald-400" /><h2 className="mt-2 text-base font-semibold">You are connected</h2><p className="mt-1 text-xs text-slate-300">{connectedSession.pkg.name} · valid until {formatDateTime(connectedSession.session.expiresAt)}</p></div>
+            <div className="grid grid-cols-2 gap-2 text-xs"><div className="rounded-lg bg-black/20 p-3"><div className="text-slate-400">Speed</div><div className="mt-1 font-semibold">{connectedSession.pkg.uploadMbps}M / {connectedSession.pkg.downloadMbps}M</div></div><div className="rounded-lg bg-black/20 p-3"><div className="text-slate-400">Data allowance</div><div className="mt-1 font-semibold">{formatDataSize(connectedSession.pkg.dataLimitMb)}</div></div></div>
+            <button type="button" onClick={handleDisconnect} className="w-full rounded-lg border border-red-300/30 py-2.5 text-sm font-medium text-red-200 hover:bg-red-500/10">Disconnect</button>
+          </div> : <>
+            <header className="flex min-h-[132px] flex-col items-center justify-center px-5 py-5 text-center" style={{ background: `linear-gradient(125deg, ${settings.portalPrimaryColor || '#0d9488'}, ${settings.portalSecondaryColor || '#155e75'})` }}>
+              <img src={settings.logoDataUrl || '/assets/aistudio/mukleinifi-logo-horizontal-dark_c6648f0e.png'} alt={settings.businessName || 'Mukleinifi'} style={settings.portalLogoSizePx ? { height: `${Math.min(settings.portalLogoSizePx, 60)}px` } : undefined} className={settings.portalLogoSizePx ? 'max-w-[205px] object-contain' : 'h-12 max-w-[205px] object-contain'} />
+              <h2 className="mt-2 text-sm font-bold uppercase tracking-wide">{activeSite?.portalTitle || settings.businessName}</h2>
+              <p className="text-[10px] text-white/80">Connect to the internet</p>
+            </header>
+
+            <div className="space-y-3 px-3 py-3.5">
+              {settings.enableAdvertisements && activeAds[0] && <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-2"><Megaphone className="h-4 w-4 shrink-0 text-teal-300" /><div className="min-w-0"><div className="truncate text-[11px] font-semibold">{activeAds[0].title}</div><div className="truncate text-[10px] text-slate-400">{activeAds[0].headline}</div></div></div>}
+
+              <form onSubmit={handleVoucherSubmit} className="space-y-2">
+                <label htmlFor="portal-voucher-code" className="block text-center text-[10px] font-semibold tracking-wide text-slate-300">HAVE A VOUCHER?</label>
+                <input id="portal-voucher-code" type="text" value={code} onChange={(event) => setCode(event.target.value.toUpperCase())} placeholder="Enter voucher code" className="w-full rounded-lg border border-white/15 bg-black/20 px-3 py-2.5 text-xs font-mono uppercase text-white placeholder:text-slate-500 focus:border-teal-400 focus:outline-none" />
+                <button type="submit" className="w-full rounded-lg py-2.5 text-xs font-bold text-white shadow-lg" style={{ background: `linear-gradient(100deg, ${settings.portalPrimaryColor || '#0d9488'}, ${settings.portalSecondaryColor || '#155e75'})` }}>Connect</button>
+              </form>
+              <button type="button" onClick={() => { setShowMyVoucherHint((value) => !value); document.getElementById('portal-voucher-code')?.focus(); }} className="w-full rounded-lg border border-white/25 py-2 text-[11px] font-medium text-slate-100 hover:bg-white/5">My vouchers</button>
+              {showMyVoucherHint && <p className="text-center text-[10px] text-slate-400">Enter the voucher code you received by SMS or from the hotspot attendant.</p>}
+
+              <div className="flex items-center justify-center gap-2 rounded-full border border-white/10 bg-black/15 px-3 py-1.5 text-[9px] text-slate-300"><span>Device ID: <span className="font-mono">{deviceId}</span></span><button type="button" aria-label="Copy device ID" onClick={() => void navigator.clipboard?.writeText(deviceId)} className="text-slate-400 hover:text-white"><Copy className="h-3 w-3" /></button></div>
+              <div className="text-center text-[9px] text-slate-500">or purchase a package</div>
+
+              {error && <div role="alert" className="rounded-lg border border-red-400/30 bg-red-400/10 px-3 py-2 text-[10px] text-red-200">{error}</div>}
+              {purchaseNotice && <div role="status" className="rounded-lg border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[10px] leading-4 text-amber-100">{purchaseNotice}</div>}
+
+              {settings.showPackages && <div className="overflow-hidden rounded-lg border border-white/10 bg-[#21162e]">
+                <div className="grid grid-cols-[1fr_68px_48px] border-b border-white/10 px-2.5 py-2 text-[9px] font-semibold uppercase tracking-wide text-slate-400"><span>Package</span><span className="text-center">Price</span><span /></div>
+                {visiblePackages.map((pkg, index) => <div key={pkg.id} className="grid grid-cols-[1fr_68px_48px] items-center gap-1 border-b border-white/5 px-2.5 py-2 last:border-0">
+                  <div className="min-w-0"><div className="truncate text-[10px] font-semibold text-white">{pkg.name}</div>{index === 0 && <div className="text-[8px] font-bold uppercase tracking-wider text-fuchsia-300">Popular</div>}<div className="text-[8px] text-slate-400">{formatValidity(pkg.validityHours)}{settings.showPackageTime ? ` · ${formatDataSize(pkg.dataLimitMb)}` : ''}</div></div>
+                  <span className="text-center text-[9px] font-semibold text-slate-200">{formatUgx(pkg.priceUgx, tenant.currency)}</span>
+                  <button type="button" onClick={() => { setSelectedPkgId(pkg.id); setPortalTab('buy'); setError(null); setPurchaseNotice(null); }} className="rounded-md px-1.5 py-1.5 text-[9px] font-bold text-white" style={{ backgroundColor: settings.portalPrimaryColor || '#0d9488' }}>BUY</button>
+                </div>)}
+                {visiblePackages.length === 0 && <p className="px-3 py-4 text-center text-[10px] text-slate-400">No packages are available right now.</p>}
+              </div>}
+
+              {settings.allowOnlinePurchases && portalTab === 'buy' && selectedPkgId && <form onSubmit={handleBuyAndConnect} className="space-y-2 rounded-lg border border-white/10 bg-black/15 p-3">
+                <div className="flex items-center justify-between text-[10px] font-semibold"><span>Buy {visiblePackages.find((pkg) => pkg.id === selectedPkgId)?.name || 'package'}</span><button type="button" onClick={() => setPortalTab('voucher')} aria-label="Close purchase form"><X className="h-3.5 w-3.5 text-slate-400" /></button></div>
+                <div className="grid grid-cols-2 gap-2">{(['MTN Mobile Money', 'Airtel Money'] as const).map((method) => <button key={method} type="button" onClick={() => setPayMethod(method)} className={`rounded-md border px-2 py-2 text-[9px] font-semibold ${payMethod === method ? 'border-teal-300 bg-teal-500/20 text-white' : 'border-white/10 text-slate-300'}`}>{method === 'MTN Mobile Money' ? 'MTN MoMo' : 'Airtel Money'}</button>)}</div>
+                <input type="tel" required value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Mobile money number" className="w-full rounded-md border border-white/10 bg-black/20 px-3 py-2 text-[10px] text-white placeholder:text-slate-500" />
+                <input type="text" value={buyerName} onChange={(event) => setBuyerName(event.target.value)} placeholder="Name (optional)" className="w-full rounded-md border border-white/10 bg-black/20 px-3 py-2 text-[10px] text-white placeholder:text-slate-500" />
+                <button type="submit" disabled={purchasing} className="w-full rounded-md py-2 text-[10px] font-bold text-white disabled:opacity-50" style={{ backgroundColor: settings.portalPrimaryColor || '#0d9488' }}>{purchasing ? 'Processing…' : `Pay ${formatUgx(visiblePackages.find((pkg) => pkg.id === selectedPkgId)?.priceUgx || 0, tenant.currency)}`}</button>
+              </form>}
+
+              {settings.enableFreeTrial && <button type="button" disabled={purchasing} onClick={handleFreeTrial} className="w-full rounded-lg border border-white/15 py-2 text-[10px] text-slate-200"><Gift className="mr-1 inline h-3 w-3" />{settings.freeTrialButtonText}</button>}
+              {settings.enablePppoeSelfRegistration && <button type="button" onClick={() => setError('Contact the network operator to register a home subscription.')} className="w-full rounded-lg border border-white/10 px-2 py-2 text-[9px] text-slate-300">Register for a home internet subscription</button>}
+
+              {settings.showCheckUsageButton && <>
+                <button type="button" onClick={() => { setShowUsageLookup((value) => !value); setUsageResult(null); }} className="w-full rounded-lg border border-white/20 py-2 text-[10px] font-medium text-white"><Search className="mr-1 inline h-3 w-3" />Check usage</button>
+                {showUsageLookup && <div className="space-y-2 rounded-lg border border-white/10 bg-black/15 p-2.5"><div className="flex gap-2"><input value={usageCode} onChange={(event) => setUsageCode(event.target.value.toUpperCase())} placeholder="Voucher code" className="min-w-0 flex-1 rounded-md border border-white/10 bg-black/20 px-2.5 py-2 text-[10px] uppercase text-white" /><button type="button" onClick={() => setUsageResult(vouchers.find((voucher) => voucher.code === usageCode.trim()) || null)} className="rounded-md px-3 text-[10px] font-semibold text-white" style={{ backgroundColor: settings.portalPrimaryColor || '#0d9488' }}>Check</button></div>{usageResult ? <div className="text-[10px] leading-4 text-slate-300">{packages.find((pkg) => pkg.id === usageResult.packageId)?.name || 'Internet package'} · {formatDataSize(usageResult.dataUsedMb)} used · {usageResult.expiresAt ? `expires ${formatDateTime(usageResult.expiresAt)}` : 'not activated yet'}</div> : usageCode && <div className="text-[10px] text-slate-400">No voucher found. Check the code and try again.</div>}</div>}
+              </>}
+
+              <details className="rounded-lg border border-white/10 bg-black/10"><summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2.5 text-[10px] text-slate-300">Connection issues? <ChevronDown className="h-3 w-3" /></summary><div className="px-3 pb-3 text-[9px] leading-4 text-slate-400">Check that Wi-Fi is connected, then re-enter your voucher code. For help, call {activeSite?.supportPhone || settings.supportPhonePrimary || 'the network operator'}.</div></details>
+
+              {settings.showFeedbackButton && <button type="button" onClick={() => { setShowFeedbackBox((value) => !value); setFbSent(false); }} className="w-full rounded-lg px-3 py-2 text-[10px] font-semibold text-white" style={{ backgroundColor: settings.portalPrimaryColor || '#0d9488' }}>Share Feedback</button>}
+              {showFeedbackBox && <form onSubmit={(event) => { event.preventDefault(); if (!fbComment.trim()) return; onSubmitFeedback({ tenantId: tenant.id, siteId: activeSite?.id || '', customerName: fbName.trim() || 'Hotspot Guest', phone: phone.trim() || '+256 700 000 000', rating: fbRating, comment: fbComment.trim() }); setFbComment(''); setFbSent(true); }} className="space-y-2 rounded-lg border border-white/10 bg-black/20 p-3">
+                <div className="flex items-center justify-between"><span className="text-[10px] font-semibold">Rate your Wi-Fi experience</span><div className="flex gap-0.5">{[1, 2, 3, 4, 5].map((rating) => <button key={rating} type="button" aria-label={`${rating} stars`} onClick={() => setFbRating(rating)}><Star className={`h-3.5 w-3.5 ${rating <= fbRating ? 'fill-amber-400 text-amber-400' : 'text-slate-500'}`} /></button>)}</div></div>
+                <input value={fbName} onChange={(event) => setFbName(event.target.value)} placeholder="Name (optional)" className="w-full rounded-md border border-white/10 bg-black/20 px-2.5 py-2 text-[10px] text-white" /><textarea required rows={2} value={fbComment} onChange={(event) => setFbComment(event.target.value)} placeholder="Your feedback" className="w-full rounded-md border border-white/10 bg-black/20 px-2.5 py-2 text-[10px] text-white" /><button type="submit" className="w-full rounded-md py-2 text-[10px] font-semibold text-white" style={{ backgroundColor: settings.portalPrimaryColor || '#0d9488' }}>{fbSent ? 'Thank you for your feedback' : 'Submit Feedback'}</button>
+              </form>}
             </div>
-          </div>
-
-          {settings.enableAdvertisements && activeAds.length > 0 && !connectedSession && (
-            <div className="mt-4 rounded-xl border border-teal-500/30 bg-teal-500/10 px-4 py-3 flex items-center gap-3">
-              <Megaphone className="h-4 w-4 text-teal-500 shrink-0" />
-              <div className="text-xs">
-                <div className={`font-semibold ${theme.heading}`}>{activeAds[0].title}</div>
-                <div className={theme.sub}>{activeAds[0].headline}</div>
-              </div>
-            </div>
-          )}
-
-          {connectedSession ? (
-            <div className="py-6 space-y-6">
-              <div className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50/90 p-4">
-                <CheckCircle2 className="h-5 w-5 text-emerald-700 shrink-0 mt-0.5" />
-                <div>
-                  <h2 className="text-base font-semibold text-emerald-950">
-                    Connected to {activeSite?.portalTitle || settings.businessName}
-                  </h2>
-                  <p className="mt-0.5 text-xs text-emerald-800">
-                    Voucher <span className="font-mono font-semibold">{connectedSession.voucher.code}</span> authenticated via{' '}
-                    {connectedSession.session.authMethod}. Internet access is active.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 text-xs">
-                <div className={`rounded-lg border p-3.5 ${theme.border}`}>
-                  <div className={theme.sub}>Package</div>
-                  <div className={`mt-1 font-semibold ${theme.heading}`}>{connectedSession.pkg.name}</div>
-                </div>
-                <div className={`rounded-lg border p-3.5 ${theme.border}`}>
-                  <div className={theme.sub}>Allocated Speed</div>
-                  <div className={`mt-1 font-mono font-semibold tabular-nums ${theme.heading}`}>
-                    {connectedSession.pkg.downloadMbps}M / {connectedSession.pkg.uploadMbps}M
-                  </div>
-                </div>
-                <div className={`rounded-lg border p-3.5 ${theme.border}`}>
-                  <div className={theme.sub}>Valid Until</div>
-                  <div className={`mt-1 font-mono font-semibold tabular-nums ${theme.heading}`}>
-                    {formatDateTime(connectedSession.session.expiresAt)}
-                  </div>
-                </div>
-                <div className={`rounded-lg border p-3.5 ${theme.border}`}>
-                  <div className={theme.sub}>Assigned IP</div>
-                  <div className={`mt-1 font-mono ${theme.heading}`}>{connectedSession.session.ipAddress}</div>
-                </div>
-                <div className={`rounded-lg border p-3.5 ${theme.border}`}>
-                  <div className={theme.sub}>Device MAC</div>
-                  <div className={`mt-1 font-mono ${theme.heading}`}>{connectedSession.session.macAddress}</div>
-                </div>
-                <div className={`rounded-lg border p-3.5 ${theme.border}`}>
-                  <div className={theme.sub}>Data Allowance</div>
-                  <div className={`mt-1 font-mono ${theme.heading}`}>
-                    {formatDataSize(connectedSession.pkg.dataLimitMb)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-2">
-                <span className={`text-xs ${theme.sub}`}>
-                  Help desk: {activeSite?.supportPhone || settings.supportPhonePrimary}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleDisconnect}
-                  className="rounded-lg border border-red-200 bg-white px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
-                >
-                  Log Out &amp; Disconnect
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="pt-6 space-y-5">
-              <div className="inline-flex w-full rounded-lg bg-slate-100 p-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPortalTab('voucher');
-                    setError(null);
-                  }}
-                  className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
-                    portalTab === 'voucher' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                  }`}
-                >
-                  Login with Voucher
-                </button>
-                {settings.allowOnlinePurchases && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPortalTab('buy');
-                      setError(null);
-                    }}
-                    className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
-                      portalTab === 'buy' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                    }`}
-                  >
-                    Buy Package (Mobile Money)
-                  </button>
-                )}
-              </div>
-
-              {error && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
-                  {error}
-                </div>
-              )}
-
-              {portalTab === 'voucher' ? (
-                <form onSubmit={handleVoucherSubmit} className="space-y-4">
-                  <div>
-                    <label className={`block text-xs font-medium mb-1 ${theme.heading}`}>Voucher Code</label>
-                    <input
-                      type="text"
-                      value={code}
-                      onChange={(e) => setCode(e.target.value.toUpperCase())}
-                      placeholder="e.g. MKD-6150"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm uppercase text-slate-900 focus:border-teal-600 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className={`block text-xs font-medium mb-1 ${theme.heading}`}>Voucher PIN (if required)</label>
-                    <input
-                      type="password"
-                      value={pin}
-                      onChange={(e) => setPin(e.target.value)}
-                      placeholder="4-digit PIN"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="w-full rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-700 transition-colors"
-                  >
-                    Connect to Internet
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={handleBuyAndConnect} className="space-y-4">
-                  {settings.showPackages && (
-                    <div>
-                      <label className={`block text-xs font-medium mb-2 ${theme.heading}`}>Select Internet Package</label>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {visiblePackages.map((pkg) => {
-                          const isSelected = (selectedPkgId || visiblePackages[0]?.id) === pkg.id;
-                          return (
-                            <button
-                              key={pkg.id}
-                              type="button"
-                              onClick={() => setSelectedPkgId(pkg.id)}
-                              className={`rounded-lg border p-3 text-left transition-colors bg-white text-slate-900 ${
-                                isSelected ? 'border-teal-600 ring-2 ring-teal-500/20' : 'border-slate-200 hover:border-slate-300'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-semibold">{pkg.name}</span>
-                                <span className="font-mono text-xs font-bold text-teal-700 tabular-nums">
-                                  {formatUgx(pkg.priceUgx, tenant.currency)}
-                                </span>
-                              </div>
-                              <div className="mt-1 text-[11px] text-slate-500">
-                                {pkg.downloadMbps} Mbps · {settings.showPackageTime ? formatValidity(pkg.validityHours) : ''} · {formatDataSize(pkg.dataLimitMb)}
-                                {settings.showDeviceLimits ? ` · ${pkg.deviceLimit} device` : ''}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className={`block text-xs font-medium mb-1 ${theme.heading}`}>Mobile Money Provider</label>
-                      <div className="grid grid-cols-2 gap-2">
-                        {(['MTN Mobile Money', 'Airtel Money'] as const).map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => setPayMethod(m)}
-                            className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors ${
-                              payMethod === m
-                                ? 'border-slate-900 bg-slate-900 text-white'
-                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                            }`}
-                          >
-                            {m === 'MTN Mobile Money' ? 'MTN MoMo' : 'Airtel Money'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div>
-                      <label className={`block text-xs font-medium mb-1 ${theme.heading}`}>Mobile Number</label>
-                      <input
-                        type="text"
-                        required
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className={`block text-xs font-medium mb-1 ${theme.heading}`}>Your Name (Optional)</label>
-                    <input
-                      type="text"
-                      value={buyerName}
-                      onChange={(e) => setBuyerName(e.target.value)}
-                      placeholder="e.g. Samuel K."
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={purchasing}
-                    className="w-full rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
-                  >
-                    {purchasing ? 'Verifying Mobile Money...' : `Pay with ${payMethod} & Connect`}
-                  </button>
-                </form>
-              )}
-
-              {settings.enableFreeTrial && (
-                <button
-                  type="button"
-                  disabled={purchasing}
-                  onClick={handleFreeTrial}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-teal-500/40 bg-teal-500/10 px-4 py-2 text-xs font-semibold text-teal-600 hover:bg-teal-500/20"
-                >
-                  <Gift className="h-3.5 w-3.5" />
-                  <span>{settings.freeTrialButtonText}</span>
-                </button>
-              )}
-
-              {settings.physicalVoucherLocations?.trim() && (
-                <div className={`rounded-lg border px-3.5 py-2.5 text-[11px] ${theme.border} ${theme.sub}`}>
-                  <div className={`font-semibold mb-1 ${theme.heading}`}>Where to buy physical vouchers:</div>
-                  <ul className="space-y-0.5">
-                    {settings.physicalVoucherLocations
-                      .split('\n')
-                      .map((l) => l.trim())
-                      .filter(Boolean)
-                      .slice(0, 3)
-                      .map((loc) => (
-                        <li key={loc}>• {loc}</li>
-                      ))}
-                  </ul>
-                </div>
-              )}
-
-              <div className={`flex flex-wrap items-center justify-between gap-2 border-t pt-4 text-[11px] ${theme.border} ${theme.sub}`}>
-                <span className="inline-flex items-center gap-1">
-                  <ShieldCheck className="h-3.5 w-3.5 text-teal-500" />
-                  <span>
-                    {settings.ispVerificationStatus === 'Verified' && settings.showVerifiedAttribution
-                      ? `Powered by ${settings.businessName} · Verified ISP`
-                      : 'RADIUS & RouterOS Protected'}
-                  </span>
-                </span>
-                <div className="flex items-center gap-3">
-                  {settings.showFeedbackButton && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowFeedbackBox((p) => !p);
-                        setFbSent(false);
-                      }}
-                      className="underline hover:no-underline font-medium text-teal-600"
-                    >
-                      Leave Feedback
-                    </button>
-                  )}
-                  <span>Support: {activeSite?.supportPhone || settings.supportPhonePrimary}</span>
-                </div>
-              </div>
-
-              {showFeedbackBox && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!fbComment.trim()) return;
-                    onSubmitFeedback({
-                      tenantId: tenant.id,
-                      siteId: activeSite?.id || '',
-                      customerName: fbName.trim() || 'Hotspot Guest',
-                      phone: phone.trim() || '+256 700 000 000',
-                      rating: fbRating,
-                      comment: fbComment.trim(),
-                    });
-                    setFbComment('');
-                    setFbSent(true);
-                  }}
-                  className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3 text-slate-900"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold">Rate Your Wi-Fi Experience</span>
-                    <div className="flex items-center gap-1">
-                      {[1, 2, 3, 4, 5].map((n) => (
-                        <button key={n} type="button" onClick={() => setFbRating(n)}>
-                          <Star
-                            className={`h-4 w-4 ${n <= fbRating ? 'fill-amber-400 text-amber-400' : 'text-slate-300'}`}
-                          />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <input
-                    type="text"
-                    value={fbName}
-                    onChange={(e) => setFbName(e.target.value)}
-                    placeholder="Your name (optional)"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                  />
-                  <textarea
-                    rows={2}
-                    required
-                    value={fbComment}
-                    onChange={(e) => setFbComment(e.target.value)}
-                    placeholder="Tell us about speed or connection quality..."
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                  />
-                  <div className="flex items-center justify-between">
-                    {fbSent ? <span className="text-xs font-medium text-emerald-700">Thank you! Feedback recorded.</span> : <span />}
-                    <button type="submit" className="rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white">
-                      Submit Feedback
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Operator Test Helper Sidebar */}
-        <div className="lg:col-span-5 space-y-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <Wifi className="h-4 w-4 text-teal-600" />
-              <span>Available Unused Vouchers for Testing</span>
-            </div>
-            <p className="text-xs text-slate-500">
-              Click any synchronized unused voucher below to pre-fill the Captive Portal login and test first-login activation.
-            </p>
-            <div className="space-y-2 pt-1">
-              {readyVouchers.map((v) => {
-                const pkg = packages.find((p) => p.id === v.packageId);
-                return (
-                  <button
-                    key={v.id}
-                    type="button"
-                    onClick={() => {
-                      setPortalTab('voucher');
-                      setCode(v.code);
-                      setPin(v.password);
-                      setError(null);
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3.5 py-2.5 text-left hover:border-teal-600 hover:bg-teal-50/40 transition-colors"
-                  >
-                    <div>
-                      <div className="font-mono text-xs font-semibold text-slate-900">
-                        {v.code} · PIN {v.password}
-                      </div>
-                      <div className="text-[11px] text-slate-500">{pkg?.name || 'Hotspot Pass'}</div>
-                    </div>
-                    <span className="text-xs font-medium text-teal-700">Use</span>
-                  </button>
-                );
-              })}
-              {readyVouchers.length === 0 && (
-                <div className="rounded-lg border border-slate-100 bg-slate-50 p-4 text-xs text-slate-500">
-                  No unused synced vouchers available. Generate vouchers in the Vouchers tab first.
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <Smartphone className="h-4 w-4 text-slate-500" />
-              <span>Portal Integration Notes</span>
-            </div>
-            <p className="text-xs leading-relaxed text-slate-600">
-              Template, advertisements, free trial mode, and feedback submission here reflect your live{' '}
-              <strong>Settings → Captive Portal</strong> configuration.
-            </p>
-          </div>
-        </div>
+            <footer className="border-t border-white/10 px-4 py-3 text-center text-[9px] leading-4 text-slate-400"><div>{settings.supportPhonePrimary ? `Need help? Call ${settings.supportPhonePrimary}` : 'Need help? Contact the network operator'}</div>{settings.whatsappSupportPhone && <a href={`https://wa.me/${settings.whatsappSupportPhone.replace(/\D/g, '')}`} className="text-teal-300">WhatsApp: {settings.whatsappSupportPhone}</a>}<div className="mt-1 text-[8px] text-slate-500">Powered by Mukleinifi</div></footer>
+          </>}
+        </section>
       </div>
     </div>
   );

@@ -694,7 +694,6 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
   const [showUsageModal, setShowUsageModal] = useState(false);
 
   const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('+256 7');
   const [packageId, setPackageId] = useState(packages[0]?.id || '');
@@ -737,17 +736,15 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
     onCreatePppoeUser({
       tenantId,
       username: username.trim(),
-      password: password.trim() || 'pppoe1234',
       fullName: fullName.trim(),
       phone: phone.trim(),
       packageId: packageId || packages[0]?.id || '',
       routerId: routerId || routers[0]?.id || '',
       staticIp: staticIp.trim() || '10.10.20.99',
-      status: 'Active',
+      status: 'Pending Registration',
       expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
     });
     setUsername('');
-    setPassword('');
     setFullName('');
     setShowForm(false);
   };
@@ -758,7 +755,7 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">PPPoE Users</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Dedicated home &amp; SME fiber/wireless PPPoE subscribers, static IP assignments, and live tunnel usage
+            Manage PPPoE subscriber records, service status, static IP assignments, and recent RADIUS usage
           </p>
         </div>
 
@@ -773,10 +770,11 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
           <button
             type="button"
             onClick={() => onRefreshStatuses(tenantId)}
+            title="Update status and usage from the latest RADIUS accounting records"
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            <span>Refresh Status</span>
+            <span>Refresh from RADIUS</span>
           </button>
           <button
             type="button"
@@ -784,7 +782,7 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>New PPPoE User</span>
+          <span>New Subscriber</span>
           </button>
         </div>
       </div>
@@ -813,7 +811,8 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
 
       {showForm && (
         <form onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-          <h2 className="text-base font-semibold text-slate-900">New PPPoE Subscriber</h2>
+          <h2 className="text-base font-semibold text-slate-900">Add PPPoE Subscriber</h2>
+          <p className="text-xs text-slate-500">Creates a pending subscriber record. Router provisioning is not configured, so no PPPoE password is collected or stored.</p>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Full Name / Premises</label>
@@ -834,16 +833,6 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="e.g. kirabakery_pppoe"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Secret / Password</label>
-              <input
-                type="text"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="pppoe1234"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -902,7 +891,7 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
               Cancel
             </button>
             <button type="submit" className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white">
-              Create PPPoE Secret
+              Save Subscriber Record
             </button>
           </div>
         </form>
@@ -974,7 +963,7 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
                           {u.status === 'Pending Registration' && (
                             <button
                               type="button"
-                              onClick={() => onUpdatePppoeUser(u.id, { status: 'Active', online: true })}
+                              onClick={() => onUpdatePppoeUser(u.id, { status: 'Active', online: false })}
                               className="font-semibold text-teal-700 hover:underline"
                             >
                               Approve
@@ -985,7 +974,7 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
                             onClick={() =>
                               onUpdatePppoeUser(u.id, {
                                 status: u.status === 'Suspended' ? 'Active' : 'Suspended',
-                                online: u.status === 'Suspended',
+                                online: false,
                               })
                             }
                             className="font-medium text-slate-600 hover:underline"
@@ -1468,11 +1457,11 @@ export const FeedbackView: React.FC<FeedbackViewProps> = ({
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="text-xs font-medium text-slate-500">Positive (4–5★)</div>
+          <div className="text-xs font-medium text-slate-500">Positive (ratings 4–5)</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-emerald-700 tabular-nums">{positiveCount}</div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="text-xs font-medium text-slate-500">Negative (1–2★)</div>
+          <div className="text-xs font-medium text-slate-500">Negative (ratings 1–2)</div>
           <div className="mt-2 font-mono text-2xl font-semibold text-red-600 tabular-nums">{negativeCount}</div>
         </div>
       </div>
