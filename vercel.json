@@ -12,5 +12,10 @@
       "source": "/api/health",
       "destination": "/api/backend/api/health"
     }
-  ]
+  ],
+  "functions": {
+    "api/backend/*.ts": {
+      "maxDuration": 30
+    }
+  }
 }
