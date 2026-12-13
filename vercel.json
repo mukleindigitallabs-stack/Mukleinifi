@@ -2,5 +2,20 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "installCommand": "npm install",
   "buildCommand": "npm run build",
-  "outputDirectory": "dist"
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/v1/:path*",
+      "destination": "/api/backend/v1/:path*"
+    },
+    {
+      "source": "/api/health",
+      "destination": "/api/backend/api/health"
+    }
+  ],
+  "functions": {
+    "api/backend/*.ts": {
+      "maxDuration": 30
+    }
+  }
 }
