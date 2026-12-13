@@ -21,8 +21,8 @@ export class RoutersController {
   }
 
   @Post(':id/sync')
-  async syncVouchers(@Param('id') id: string, @Body() body: { voucherCodes?: string[]; host?: string; isTestSimulator?: boolean }) {
+  async syncVouchers(@Param('id') id: string, @Body() body: { voucherCodes?: string[]; host?: string }) {
     const codes = Array.isArray(body?.voucherCodes) ? body.voucherCodes : [];
-    return this.routersService.syncVouchers(id, codes, body?.host || '', body?.isTestSimulator === true);
+    return this.routersService.syncVouchers(id, codes, body?.host || '');
   }
 }

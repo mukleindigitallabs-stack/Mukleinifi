@@ -9,7 +9,7 @@ import {
   fetchOperatorTenants,
   loadTenantWorkspaceFromCloud,
   saveTenantToCloud,
-  seedTenantSnapshotToCloud,
+  syncTenantSnapshotToCloud,
   upsertTenantScopedRecord,
 } from '../services/firestoreSync';
 import type {
@@ -66,7 +66,7 @@ const STORAGE_KEY = 'mukleinifi_platform_store_v1';
 const AUTH_KEY = 'mukleinifi_operator_session_v1';
 
 function mergeWithDefaults(parsed: Partial<MukleinifiStore>): MukleinifiStore {
-  const mergedTenants = Array.isArray(parsed.tenants) && parsed.tenants.length > 0
+  const mergedTenants = Array.isArray(parsed.tenants)
     ? parsed.tenants
     : INITIAL_MUKLEINIFI_STORE.tenants;
   const mergedSettings: Record<string, TenantSettings> = {
@@ -146,17 +146,17 @@ function loadAuthUser(): OperatorSessionUser {
     const raw = localStorage.getItem(AUTH_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as OperatorSessionUser;
-      if (parsed && parsed.tenantId) return parsed;
+      if (parsed && typeof parsed.tenantId === 'string') return parsed;
     }
   } catch {
     // ignore
   }
   return {
-    id: 'stf_1',
-    name: 'Samuel Mukasa',
-    email: 'ops@kampalametro.ug',
+    id: '',
+    name: '',
+    email: '',
     role: 'Owner',
-    tenantId: 'ten_kampala_metro',
+    tenantId: '',
   };
 }
 
@@ -177,16 +177,35 @@ export function useMukleinifiStore() {
   }, []);
 
   useEffect(() => {
-    if (!authReady || !firebaseUser) return;
+    if (!authReady) return;
+    if (!firebaseUser) {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(AUTH_KEY);
+      } catch {
+        // ignore
+      }
+      setStore(INITIAL_MUKLEINIFI_STORE);
+      setCurrentUser({ id: '', name: '', email: '', role: 'Owner', tenantId: '' });
+      setCloudStatus(null);
+      return;
+    }
+
     let cancelled = false;
     (async () => {
       try {
         setCloudSyncing(true);
-        await ensureUserProfile(firebaseUser, currentUser.tenantId);
         const cloudTenants = await fetchOperatorTenants(firebaseUser);
         if (cancelled) return;
+        const defaultTenantId = cloudTenants[0]?.id || currentUser.tenantId || 'pending_setup';
+        await ensureUserProfile(firebaseUser, defaultTenantId);
+        if (cancelled) return;
+        const isSuperAdmin =
+          firebaseUser.email === 'mukleindigitallabs@gmail.com' && firebaseUser.emailVerified;
+
         if (cloudTenants.length > 0) {
-          const primaryTenant = cloudTenants[0];
+          const primaryTenant =
+            cloudTenants.find((t) => t.id === currentUser.tenantId) || cloudTenants[0];
           const cloudWorkspace = await loadTenantWorkspaceFromCloud(
             firebaseUser,
             primaryTenant,
@@ -197,37 +216,37 @@ export function useMukleinifiStore() {
             mergeWithDefaults({
               ...prev,
               tenants: cloudTenants,
-              sites: cloudWorkspace.sites?.length ? cloudWorkspace.sites : prev.sites,
-              routers: cloudWorkspace.routers?.length ? cloudWorkspace.routers : prev.routers,
-              packages: cloudWorkspace.packages?.length ? cloudWorkspace.packages : prev.packages,
-              vouchers: cloudWorkspace.vouchers?.length ? cloudWorkspace.vouchers : prev.vouchers,
-              voucherBatches: cloudWorkspace.voucherBatches?.length
-                ? cloudWorkspace.voucherBatches
-                : prev.voucherBatches,
-              customers: cloudWorkspace.customers?.length ? cloudWorkspace.customers : prev.customers,
-              sessions: cloudWorkspace.sessions?.length ? cloudWorkspace.sessions : prev.sessions,
-              payments: cloudWorkspace.payments?.length ? cloudWorkspace.payments : prev.payments,
-              routerEvents: cloudWorkspace.routerEvents?.length
-                ? cloudWorkspace.routerEvents
-                : prev.routerEvents,
-              radiusLogs: cloudWorkspace.radiusLogs?.length ? cloudWorkspace.radiusLogs : prev.radiusLogs,
-              staff: cloudWorkspace.staff?.length ? cloudWorkspace.staff : prev.staff,
-              auditLogs: cloudWorkspace.auditLogs?.length ? cloudWorkspace.auditLogs : prev.auditLogs,
+              sites: cloudWorkspace.sites || [],
+              routers: cloudWorkspace.routers || [],
+              packages: cloudWorkspace.packages || [],
+              vouchers: cloudWorkspace.vouchers || [],
+              voucherBatches: cloudWorkspace.voucherBatches || [],
+              customers: cloudWorkspace.customers || [],
+              sessions: cloudWorkspace.sessions || [],
+              payments: cloudWorkspace.payments || [],
+              routerEvents: cloudWorkspace.routerEvents || [],
+              radiusLogs: cloudWorkspace.radiusLogs || [],
+              staff: cloudWorkspace.staff || [],
+              auditLogs: cloudWorkspace.auditLogs || [],
             }),
           );
           setCurrentUser({
             id: firebaseUser.uid,
             name: firebaseUser.displayName || primaryTenant.ownerName,
             email: firebaseUser.email || primaryTenant.email,
-            role:
-              firebaseUser.email === 'mukleindigitallabs@gmail.com' && firebaseUser.emailVerified
-                ? 'SuperAdmin'
-                : 'Owner',
+            role: isSuperAdmin ? 'SuperAdmin' : 'Owner',
             tenantId: primaryTenant.id,
           });
           setCloudStatus(`Synced ${cloudTenants.length} cloud tenant(s)`);
         } else {
-          setCloudStatus('Signed in · ready to sync workspace to Firestore');
+          setCurrentUser((prev) => ({
+            id: firebaseUser.uid,
+            name: firebaseUser.displayName || prev.name || firebaseUser.email || 'Operator',
+            email: firebaseUser.email || prev.email || '',
+            role: isSuperAdmin ? 'SuperAdmin' : 'Owner',
+            tenantId: prev.tenantId || '',
+          }));
+          setCloudStatus('Signed in · create your operator workspace to sync to Firestore');
         }
       } catch (err) {
         if (!cancelled) {
@@ -402,7 +421,6 @@ export function useMukleinifiStore() {
       apiUsername: string;
       integrationMode: RouterIntegrationMode;
       nasIdentifier: string;
-      isTestSimulator: boolean;
     }) => {
       const router: MikroTikRouter = {
         id: `rtr_${Date.now().toString(36)}`,
@@ -416,8 +434,8 @@ export function useMukleinifiStore() {
         nasIdentifier: input.nasIdentifier.trim() || `nas-${Date.now().toString(36)}`,
         radiusEnabled: input.integrationMode !== 'RouterOS API',
         identity: input.name.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-'),
-        boardName: 'RB4011iGS+ (Pending Test)',
-        rosVersion: 'Pending connectivity test',
+        boardName: 'Pending connectivity test',
+        rosVersion: 'Not queried',
         status: 'Offline',
         cpuLoad: 0,
         memoryPct: 0,
@@ -425,7 +443,6 @@ export function useMukleinifiStore() {
         lastTestedAt: '',
         lastSyncedAt: '',
         syncError: null,
-        isTestSimulator: input.isTestSimulator,
       };
 
       setStore((prev) => ({
@@ -439,7 +456,7 @@ export function useMukleinifiStore() {
   );
 
   const testRouterConnectivity = useCallback(
-    async (routerId: string, forceOnline = false) => {
+    async (routerId: string) => {
       const target = store.routers.find((r) => r.id === routerId);
       if (!target) return { ok: false, error: 'Router not found' };
 
@@ -450,12 +467,6 @@ export function useMukleinifiStore() {
           body: JSON.stringify({
             host: target.host,
             apiPort: target.apiPort,
-            isTestSimulator: target.isTestSimulator,
-            identity: target.identity,
-            boardName: target.boardName.includes('Pending') ? 'hEX RB750Gr3' : target.boardName,
-            rosVersion: target.rosVersion.includes('Pending') ? '7.16.2 (stable)' : target.rosVersion,
-            uptime: target.uptime === '—' ? '3d 14h 22m' : target.uptime,
-            forceOnline,
           }),
         });
         const data = await resp.json();
@@ -487,9 +498,7 @@ export function useMukleinifiStore() {
               routerName: target.name,
               type: data.ok ? ('Connectivity Test' as const) : ('Error' as const),
               message: data.ok
-                ? data.simulated
-                  ? `RouterOS lab simulator responded in ${data.latencyMs}ms (${data.identity}, ${data.rosVersion})`
-                  : `TCP port ${target.apiPort} reachable in ${data.latencyMs}ms; RouterOS authentication was not tested.`
+                ? `TCP port ${target.apiPort} reachable in ${data.latencyMs}ms; RouterOS authentication was not tested.`
                 : data.error || 'Connection refused',
               latencyMs: data.latencyMs,
               status: data.ok ? ('Success' as const) : ('Failed' as const),
@@ -519,7 +528,7 @@ export function useMukleinifiStore() {
       const resp = await fetch(`/v1/routers/${encodeURIComponent(routerId)}/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voucherCodes: codes, host: target.host, isTestSimulator: target.isTestSimulator }),
+        body: JSON.stringify({ voucherCodes: codes, host: target.host }),
       });
       const data = await resp.json().catch(() => ({}));
       const nowIso = new Date().toISOString();
@@ -602,7 +611,7 @@ export function useMukleinifiStore() {
             tenantId: session.tenantId,
             acctSessionId: session.id.replace('ses_', ''),
             username: session.voucherCode,
-            nasIpAddress: router?.host || '192.168.88.1',
+            nasIpAddress: router?.host || 'Not configured',
             routerName: router?.name || 'Router',
             statusType: 'Stop' as const,
             sessionTimeSec: Math.max(60, Math.round((Date.now() - new Date(session.startedAt).getTime()) / 1000)),
@@ -675,7 +684,6 @@ export function useMukleinifiStore() {
       routerId: string;
       count: number;
       prefix: string;
-      syncImmediately: boolean;
       agentId?: string | null;
       saleChannel?: Voucher['saleChannel'];
     }) => {
@@ -698,8 +706,8 @@ export function useMukleinifiStore() {
           status: 'Unused',
           saleChannel: input.saleChannel || (input.agentId ? 'Walk-in Sales' : 'Available'),
           agentId: input.agentId || null,
-          syncedToMikrotik: input.syncImmediately,
-          syncedAt: input.syncImmediately ? nowIso : null,
+          syncedToMikrotik: false,
+          syncedAt: null,
           createdAt: nowIso,
           activatedAt: null,
           expiresAt: null,
@@ -723,8 +731,6 @@ export function useMukleinifiStore() {
         agentId: input.agentId || null,
       };
 
-      const router = store.routers.find((r) => r.id === input.routerId);
-
       setStore((prev) => ({
         ...prev,
         voucherBatches: [batch, ...prev.voucherBatches],
@@ -734,31 +740,12 @@ export function useMukleinifiStore() {
               a.id === input.agentId ? { ...a, vouchersAssigned: a.vouchersAssigned + qty } : a,
             )
           : prev.voucherAgents,
-        routers: input.syncImmediately
-          ? prev.routers.map((r) => (r.id === input.routerId ? { ...r, lastSyncedAt: nowIso } : r))
-          : prev.routers,
-        routerEvents:
-          input.syncImmediately && router
-            ? [
-                {
-                  id: `evt_${Date.now()}`,
-                  tenantId: input.tenantId,
-                  routerId: router.id,
-                  routerName: router.name,
-                  type: 'Voucher Sync' as const,
-                  message: `Generated & synchronized ${qty} vouchers (${batch.name})`,
-                  status: 'Success' as const,
-                  timestamp: nowIso,
-                } satisfies RouterEvent,
-                ...prev.routerEvents,
-              ].slice(0, 60)
-            : prev.routerEvents,
         auditLogs: appendAudit(prev, currentUser.name, 'Generated voucher batch', `${qty} vouchers · ${batch.name}`, input.tenantId),
       }));
 
       return { batch, vouchers: newVouchers };
     },
-    [appendAudit, currentUser.name, store.routers, store.vouchers],
+    [appendAudit, currentUser.name, store.vouchers],
   );
 
   const assignVouchersToAgent = useCallback(
@@ -914,8 +901,8 @@ export function useMukleinifiStore() {
           routerId: input.routerId,
           status: 'Unused',
           saleChannel,
-          syncedToMikrotik: true,
-          syncedAt: nowIso,
+          syncedToMikrotik: false,
+          syncedAt: null,
           createdAt: nowIso,
           activatedAt: null,
           expiresAt: pkg.billingStartsOn === 'Upon Payment'
@@ -1054,8 +1041,8 @@ export function useMukleinifiStore() {
           routerId: router.id,
           status: 'Unused',
           saleChannel: 'Online Sales',
-          syncedToMikrotik: true,
-          syncedAt: nowIso,
+          syncedToMikrotik: false,
+          syncedAt: null,
           createdAt: nowIso,
           activatedAt: null,
           expiresAt: pkg?.billingStartsOn === 'Upon Payment'
@@ -1152,7 +1139,7 @@ export function useMukleinifiStore() {
   }, [appendAudit, currentUser.name, store.payments]);
 
   const captivePortalLogin = useCallback(
-    (input: { tenantId: string; code: string; password?: string; macAddress?: string }) => {
+    (input: { tenantId: string; code: string; password?: string; macAddress?: string; ipAddress?: string }) => {
       const normalizedCode = input.code.trim().toUpperCase();
       const voucher = store.vouchers.find(
         (v) => v.tenantId === input.tenantId && v.code.toUpperCase() === normalizedCode,
@@ -1166,9 +1153,6 @@ export function useMukleinifiStore() {
       }
       if (voucher.status === 'Revoked' || voucher.status === 'Disabled' || voucher.status === 'Archived') {
         return { ok: false as const, error: `This voucher has been ${voucher.status.toLowerCase()} by the operator.` };
-      }
-      if (!voucher.syncedToMikrotik) {
-        return { ok: false as const, error: 'Voucher is not yet synchronized to the MikroTik router.' };
       }
 
       const pkg = store.packages.find((p) => p.id === voucher.packageId);
@@ -1201,10 +1185,8 @@ export function useMukleinifiStore() {
       const expiresAt = voucher.expiresAt || new Date(nowMs + pkg.validityHours * 3_600_000).toISOString();
 
       const router = store.routers.find((r) => r.id === voucher.routerId);
-      const mac =
-        input.macAddress ||
-        `6C:4B:90:${Math.floor(10 + Math.random() * 89)}:${Math.floor(10 + Math.random() * 89)}:${Math.floor(10 + Math.random() * 89)}`;
-      const ip = `172.16.40.${Math.floor(110 + Math.random() * 130)}`;
+      const mac = input.macAddress?.trim() || 'Not reported';
+      const ip = input.ipAddress?.trim() || 'Assigned by router';
       const customer = store.customers.find((c) => c.phone === voucher.customerPhone);
 
       const newSession: ActiveSession = {
@@ -1220,8 +1202,8 @@ export function useMukleinifiStore() {
         macAddress: mac,
         startedAt: nowIso,
         expiresAt,
-        rxMb: 12,
-        txMb: 3,
+        rxMb: 0,
+        txMb: 0,
         downloadMbps: pkg.downloadMbps,
         uploadMbps: pkg.uploadMbps,
         authMethod: router?.radiusEnabled ? 'FreeRADIUS' : 'RouterOS API',
@@ -1232,7 +1214,7 @@ export function useMukleinifiStore() {
         tenantId: input.tenantId,
         acctSessionId: newSession.id.replace('ses_', ''),
         username: voucher.code,
-        nasIpAddress: router?.host || '192.168.88.1',
+        nasIpAddress: router?.host || 'Not configured',
         routerName: router?.name || 'MikroTik Hotspot',
         statusType: 'Access-Accept',
         sessionTimeSec: 0,
@@ -1465,9 +1447,9 @@ export function useMukleinifiStore() {
         destination: input.destination,
         channel: input.channel,
         amountUgx: input.amountUgx,
-        status: 'Completed',
+        status: 'Pending',
         requestedAt: nowIso,
-        processedAt: nowIso,
+        processedAt: null,
       };
       setStore((prev) => ({
         ...prev,
@@ -1527,16 +1509,13 @@ export function useMukleinifiStore() {
         ...prev,
         saccoState: {
           ...prev.saccoState,
-          destinations: prev.saccoState.destinations.map((d) =>
-            d.id === destinationId ? { ...d, savedUgx: d.savedUgx + amountUgx } : d,
-          ),
           transfers: [
             {
               id: `stf_${Date.now().toString(36)}`,
               tenantId: dest.tenantId,
               destinationName: dest.name,
               amountUgx,
-              status: 'Confirmed',
+              status: 'Pending',
               createdAt: new Date().toISOString(),
             },
             ...prev.saccoState.transfers,
@@ -1553,7 +1532,7 @@ export function useMukleinifiStore() {
       reference: `REFW-${Math.floor(10000 + Math.random() * 90000)}`,
       phone,
       amountUgx,
-      status: 'Completed',
+      status: 'Pending',
       createdAt: new Date().toISOString(),
     };
     setStore((prev) => ({ ...prev, referralWithdrawals: [rec, ...prev.referralWithdrawals] }));
@@ -1610,7 +1589,7 @@ export function useMukleinifiStore() {
     const rec: OutboundMessage = {
       ...msg,
       id: `msg_${Date.now().toString(36)}`,
-      status: 'Delivered',
+      status: 'Queued',
       sentAt: new Date().toISOString(),
     };
     setStore((prev) => ({ ...prev, messages: [rec, ...prev.messages] }));
@@ -1647,6 +1626,7 @@ export function useMukleinifiStore() {
     (input: { tenantId: string; method: PaymentMethod; amountUgx: number; plan: SubscriptionPlan }) => {
       const nowIso = new Date().toISOString();
       const ref = `SUB-${Math.floor(100000 + Math.random() * 900000)}`;
+      const isManualCash = input.method === 'Manual Cash';
       const payment: SubscriptionPayment = {
         id: `subp_${Date.now().toString(36)}`,
         tenantId: input.tenantId,
@@ -1654,26 +1634,28 @@ export function useMukleinifiStore() {
         method: input.method,
         amountUgx: input.amountUgx,
         plan: input.plan,
-        status: 'Confirmed',
+        status: isManualCash ? 'Confirmed' : 'Pending',
         paidAt: nowIso,
       };
       const doc: BillingDocument = {
         id: `doc_${Date.now().toString(36)}`,
         tenantId: input.tenantId,
         docNumber: `INV-${Math.floor(10000 + Math.random() * 90000)}`,
-        type: 'Receipt',
+        type: isManualCash ? 'Receipt' : 'Invoice',
         description: `Mukleinifi ${input.plan} Monthly Subscription (${ref})`,
         amountUgx: input.amountUgx,
-        status: 'Paid',
+        status: isManualCash ? 'Paid' : 'Due',
         issuedAt: nowIso,
       };
       setStore((prev) => ({
         ...prev,
         subscriptionPayments: [payment, ...prev.subscriptionPayments],
         billingDocuments: [doc, ...prev.billingDocuments],
-        tenants: prev.tenants.map((t) =>
-          t.id === input.tenantId ? { ...t, plan: input.plan, subscriptionStatus: 'Active' } : t,
-        ),
+        tenants: isManualCash
+          ? prev.tenants.map((t) =>
+              t.id === input.tenantId ? { ...t, plan: input.plan, subscriptionStatus: 'Active' } : t,
+            )
+          : prev.tenants,
       }));
     },
     [],
@@ -1810,17 +1792,6 @@ export function useMukleinifiStore() {
     [appendAudit, currentUser.name],
   );
 
-  const resetDemoData = useCallback(() => {
-    setStore(INITIAL_MUKLEINIFI_STORE);
-    setCurrentUser({
-      id: 'stf_1',
-      name: 'Samuel Mukasa',
-      email: 'ops@kampalametro.ug',
-      role: 'Owner',
-      tenantId: 'ten_kampala_metro',
-    });
-  }, []);
-
   const signInWithGoogle = useCallback(async () => {
     setCloudSyncing(true);
     try {
@@ -1832,6 +1803,14 @@ export function useMukleinifiStore() {
 
   const signOutGoogle = useCallback(async () => {
     await signOut(auth);
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(AUTH_KEY);
+    } catch {
+      // ignore
+    }
+    setStore(INITIAL_MUKLEINIFI_STORE);
+    setCurrentUser({ id: '', name: '', email: '', role: 'Owner', tenantId: '' });
     setCloudStatus(null);
   }, []);
 
@@ -1841,7 +1820,7 @@ export function useMukleinifiStore() {
     if (!activeTenant) return;
     setCloudSyncing(true);
     try {
-      await seedTenantSnapshotToCloud(firebaseUser, activeTenant, store);
+      await syncTenantSnapshotToCloud(firebaseUser, activeTenant, store);
       setCloudStatus(`Synced "${activeTenant.name}" to Cloud Firestore`);
     } finally {
       setCloudSyncing(false);
@@ -1888,8 +1867,9 @@ export function useMukleinifiStore() {
       plan: SubscriptionPlan;
     }) => {
       const created = registerOperatorTenant(input);
-      if (firebaseUser) {
-        void saveTenantToCloud(firebaseUser, created);
+      const activeUser = firebaseUser || auth.currentUser;
+      if (activeUser && activeUser.emailVerified) {
+        void saveTenantToCloud(activeUser, created);
       }
       return created;
     },
@@ -2026,6 +2006,5 @@ export function useMukleinifiStore() {
     addStaffMember,
     updateStaffMember,
     updateTenantSubscription,
-    resetDemoData,
   };
 }

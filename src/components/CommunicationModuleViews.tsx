@@ -230,7 +230,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   const [showForm, setShowForm] = useState(false);
 
   const [recipient, setRecipient] = useState(customers[0]?.name || '');
-  const [phone, setPhone] = useState(customers[0]?.phone || '+256 772 ');
+  const [phone, setPhone] = useState(customers[0]?.phone || '');
   const [channel, setChannel] = useState<'SMS' | 'WhatsApp'>('SMS');
   const [body, setBody] = useState('');
 
@@ -309,6 +309,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                 required
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
+                placeholder="+256 772 000 000"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -386,7 +387,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                     <td className="px-4 py-3.5 font-mono text-slate-600">{m.phone}</td>
                     <td className="px-4 py-3.5 font-medium text-slate-800">{m.channel}</td>
                     <td className="px-4 py-3.5 text-slate-600 max-w-md">{m.body}</td>
-                    <td className="px-4 py-3.5 font-semibold text-emerald-700">{m.status}</td>
+                    <td className={`px-4 py-3.5 font-semibold ${m.status === 'Delivered' ? 'text-emerald-700' : m.status === 'Failed' ? 'text-red-600' : 'text-amber-700'}`}>{m.status}</td>
                     <td className="px-6 py-3.5 text-right text-slate-500 tabular-nums">{formatRelativeTime(m.sentAt)}</td>
                   </tr>
                 ))}
@@ -439,23 +440,24 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
   }, [campaigns, search]);
 
   const estimateCount = (aud: BroadcastCampaign['audience']) => {
-    if (aud === 'All Customers') return Math.max(1, customers.length);
-    if (aud === 'Active Users') return Math.max(1, customers.filter((c) => (c.status || 'Active') === 'Active').length);
-    if (aud === 'Expired Users') return Math.max(1, customers.filter((c) => c.status === 'Expired').length);
-    return Math.max(1, leads.length);
+    if (aud === 'All Customers') return customers.length;
+    if (aud === 'Active Users') return customers.filter((c) => (c.status || 'Active') === 'Active').length;
+    if (aud === 'Expired Users') return customers.filter((c) => c.status === 'Expired').length;
+    return leads.length;
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !message.trim()) return;
+    const recipientsCount = estimateCount(audience);
+    if (!name.trim() || !message.trim() || recipientsCount === 0) return;
     onCreateCampaign({
       tenantId,
       name: name.trim(),
       channel,
       audience,
       message: message.trim(),
-      recipientsCount: estimateCount(audience),
-      status: 'Sent',
+      recipientsCount,
+      status: 'Draft',
     });
     setName('');
     setMessage('');
@@ -536,8 +538,12 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
             <button type="button" onClick={() => setShowForm(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700">
               Cancel
             </button>
-            <button type="submit" className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white">
-              Send Campaign ({estimateCount(audience)} recipients)
+            <button
+              type="submit"
+              disabled={estimateCount(audience) === 0}
+              className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+            >
+              Save Campaign ({estimateCount(audience)} recipients)
             </button>
           </div>
         </form>
@@ -576,7 +582,7 @@ export const CampaignsView: React.FC<CampaignsViewProps> = ({
                     <td className="px-4 py-3.5 font-medium text-slate-700">{c.channel}</td>
                     <td className="px-4 py-3.5 text-slate-700">{c.audience}</td>
                     <td className="px-4 py-3.5 text-right font-mono tabular-nums text-slate-900">{c.recipientsCount}</td>
-                    <td className="px-4 py-3.5 font-semibold text-emerald-700">{c.status}</td>
+                    <td className={`px-4 py-3.5 font-semibold ${c.status === 'Sent' ? 'text-emerald-700' : 'text-amber-700'}`}>{c.status}</td>
                     <td className="px-6 py-3.5 text-right text-slate-500 tabular-nums">{formatRelativeTime(c.createdAt)}</td>
                   </tr>
                 ))}
@@ -613,7 +619,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
 
   const [subject, setSubject] = useState('');
   const [customerName, setCustomerName] = useState('');
-  const [phone, setPhone] = useState('+256 7');
+  const [phone, setPhone] = useState('');
   const [category, setCategory] = useState<SupportTicket['category']>('Voucher & Login');
   const [priority, setPriority] = useState<SupportTicket['priority']>('Normal');
 
@@ -706,6 +712,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                 type="text"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
+                placeholder="+256 772 000 000"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>

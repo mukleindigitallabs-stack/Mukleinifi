@@ -255,7 +255,7 @@ export async function upsertTenantScopedRecord<T extends { id: string }>(
   }
 }
 
-export async function seedTenantSnapshotToCloud(
+export async function syncTenantSnapshotToCloud(
   user: User,
   tenant: Tenant,
   store: MukleinifiStore,

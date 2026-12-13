@@ -56,7 +56,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   const [banner, setBanner] = useState<{ type: 'success' | 'pending' | 'error'; text: string } | null>(null);
 
   const [method, setMethod] = useState<PaymentMethod>('MTN Mobile Money');
-  const [phone, setPhone] = useState('+256 772 ');
+  const [phone, setPhone] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [packageId, setPackageId] = useState(initialPackageId || packages[0]?.id || '');
   const [siteId, setSiteId] = useState(sites[0]?.id || '');
@@ -267,6 +267,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 required
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
+                placeholder="+256 772 000 000"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>

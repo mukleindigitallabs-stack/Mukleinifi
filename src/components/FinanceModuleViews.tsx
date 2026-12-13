@@ -737,7 +737,7 @@ export const VoucherAgentsView: React.FC<VoucherAgentsViewProps> = ({
   const [perPage, setPerPage] = useState(10);
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState('');
-  const [phone, setPhone] = useState('+256 7');
+  const [phone, setPhone] = useState('');
   const [location, setLocation] = useState('');
   const [commissionPct, setCommissionPct] = useState('15');
   const [settlementInput, setSettlementInput] = useState<Record<string, string>>({});
@@ -809,6 +809,7 @@ export const VoucherAgentsView: React.FC<VoucherAgentsViewProps> = ({
                 required
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
+                placeholder="+256 772 000 000"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -967,19 +968,25 @@ export const RevenueHistoryView: React.FC<RevenueHistoryViewProps> = ({
     });
   }, [endDate, payments, rangeMode, startDate]);
 
-  const prevConfirmed = useMemo(() => {
+  const { prevConfirmed, prevExpenses } = useMemo(() => {
     const endMs = new Date(endDate).getTime();
     const spanDays = rangeMode
       ? Math.max(1, Math.round((endMs - new Date(startDate).getTime()) / 86_400_000) + 1)
       : 1;
     const prevEnd = new Date(new Date(rangeMode ? startDate : endDate).getTime() - 86_400_000).toISOString().slice(0, 10);
     const prevStart = new Date(new Date(prevEnd).getTime() - (spanDays - 1) * 86_400_000).toISOString().slice(0, 10);
-    return payments.filter((p) => {
-      if (p.status !== 'Confirmed') return false;
-      const d = p.createdAt.slice(0, 10);
-      return d >= prevStart && d <= prevEnd;
-    });
-  }, [endDate, payments, rangeMode, startDate]);
+    return {
+      prevConfirmed: payments.filter((p) => {
+        if (p.status !== 'Confirmed') return false;
+        const d = p.createdAt.slice(0, 10);
+        return d >= prevStart && d <= prevEnd;
+      }),
+      prevExpenses: expenses.filter((e) => {
+        const d = e.paidAt.slice(0, 10);
+        return d >= prevStart && d <= prevEnd;
+      }),
+    };
+  }, [endDate, expenses, payments, rangeMode, startDate]);
 
   const filteredExp = useMemo(
     () =>
@@ -998,10 +1005,14 @@ export const RevenueHistoryView: React.FC<RevenueHistoryViewProps> = ({
 
   const onlineList = confirmed.filter((p) => p.method !== 'Manual Cash');
   const walkInList = confirmed.filter((p) => p.method === 'Manual Cash');
+  const agentBatchList = confirmed.filter((p) => p.paymentType === 'Agent Batch');
   const onlineRev = onlineList.reduce((s, p) => s + p.amountUgx, 0);
   const walkInRev = walkInList.reduce((s, p) => s + p.amountUgx, 0);
+  const agentBatchRev = agentBatchList.reduce((s, p) => s + p.amountUgx, 0);
 
   const totalExp = filteredExp.reduce((s, e) => s + e.amountUgx, 0);
+  const prevExp = prevExpenses.reduce((s, e) => s + e.amountUgx, 0);
+  const expDeltaPct = prevExp > 0 ? Math.round(((totalExp - prevExp) / prevExp) * 100) : totalExp > 0 ? 100 : 0;
   const netProfit = totalRev - totalExp;
   const profitMargin = totalRev > 0 ? Math.round((netProfit / totalRev) * 100) : 0;
 
@@ -1154,9 +1165,11 @@ export const RevenueHistoryView: React.FC<RevenueHistoryViewProps> = ({
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="text-xs font-medium text-slate-500">Agent Batch Purchases</div>
             <div className="mt-2 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-              {formatMoney(0, tenant.currency)}
+              {formatMoney(agentBatchRev, tenant.currency)}
             </div>
-            <div className="mt-1 text-[11px] text-emerald-700">0 prepaid batches (0%)</div>
+            <div className="mt-1 text-[11px] text-emerald-700">
+              {agentBatchList.length} prepaid batches ({totalRev > 0 ? Math.round((agentBatchRev / totalRev) * 100) : 0}%)
+            </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="text-xs font-medium text-slate-500">Total Revenue</div>
@@ -1223,8 +1236,12 @@ export const RevenueHistoryView: React.FC<RevenueHistoryViewProps> = ({
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="text-xs font-medium text-slate-500">vs Previous Period</div>
-            <div className="mt-2 font-mono text-xl font-semibold text-slate-900 tabular-nums">+0%</div>
-            <div className="mt-1 text-[11px] text-emerald-700">Period comparison</div>
+            <div className="mt-2 font-mono text-xl font-semibold text-slate-900 tabular-nums">
+              {expDeltaPct >= 0 ? `+${expDeltaPct}%` : `${expDeltaPct}%`}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500">
+              {formatMoney(prevExp, tenant.currency)} previous
+            </div>
           </div>
         </div>
       </div>
@@ -1361,7 +1378,8 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const amt = Math.min(availableBalance || 1_000_000, Math.max(1000, Number(amountUgx) || 0));
+    if (availableBalance < 1000) return;
+    const amt = Math.min(availableBalance, Math.max(1000, Number(amountUgx) || 0));
     if (amt <= 0) return;
     onRequestWithdrawal({ tenantId: tenant.id, destination, channel, amountUgx: amt });
     setShowForm(false);
@@ -1399,7 +1417,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
           <div className="mt-2 font-mono text-2xl font-semibold text-amber-700 tabular-nums">
             {formatMoney(pendingWithdrawals, tenant.currency)}
           </div>
-          <div className="mt-1 text-[11px] text-amber-700">Processing automatically</div>
+          <div className="mt-1 text-[11px] text-amber-700">Awaiting payout processing</div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">Total Online Earnings</div>
@@ -1455,13 +1473,22 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
               />
             </div>
           </div>
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowForm(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700">
-              Cancel
-            </button>
-            <button type="submit" className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white">
-              Submit Payout Request
-            </button>
+          <div className="flex items-center justify-between gap-2">
+            {availableBalance < 1000 ? (
+              <span className="text-xs text-amber-700">Minimum 1,000 {tenant.currency} confirmed online balance required to request a payout.</span>
+            ) : <span />}
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setShowForm(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700">
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={availableBalance < 1000}
+                className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                Submit Payout Request
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -1499,7 +1526,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
                       <td className="px-6 py-3.5 font-mono font-semibold text-slate-900">{w.reference}</td>
                       <td className="px-4 py-3.5 text-slate-700">{w.channel}</td>
                       <td className="px-4 py-3.5 font-mono text-slate-600">{w.destination}</td>
-                      <td className="px-4 py-3.5 font-semibold text-emerald-700">{w.status}</td>
+                      <td className={`px-4 py-3.5 font-semibold ${w.status === 'Completed' ? 'text-emerald-700' : w.status === 'Failed' ? 'text-red-600' : 'text-amber-700'}`}>{w.status}</td>
                       <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
                         {formatMoney(w.amountUgx, tenant.currency)}
                       </td>
@@ -1546,10 +1573,9 @@ export const SaccoSavingsView: React.FC<SaccoSavingsViewProps> = ({
   const [instSearch, setInstSearch] = useState('');
   const [transferSearch, setTransferSearch] = useState('');
   const [transferPerPage, setTransferPerPage] = useState(10);
-  const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
 
-  const [saccoName, setSaccoName] = useState(saccoState.saccoName || 'Kampala Tech SACCO');
-  const [memberNo, setMemberNo] = useState(saccoState.memberNumber || 'KTS-2041');
+  const [saccoName, setSaccoName] = useState(saccoState.saccoName || '');
+  const [memberNo, setMemberNo] = useState(saccoState.memberNumber || '');
   const [instDest, setInstDest] = useState('Ordinary Savings Account');
   const [instFreq, setInstFreq] = useState<SaccoInstruction['frequency']>('Weekly');
   const [instPct, setInstPct] = useState('10% of online collections');
@@ -1619,7 +1645,9 @@ export const SaccoSavingsView: React.FC<SaccoSavingsViewProps> = ({
           <div className="mt-2 font-mono text-2xl font-semibold text-teal-700 tabular-nums">
             {formatMoney(totalSaved, tenant.currency)}
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">{saccoState.transfers.length} transfers confirmed</div>
+          <div className="mt-1 text-[11px] text-slate-500">
+            {saccoState.transfers.filter((t) => t.status === 'Confirmed').length} transfers confirmed
+          </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">Automatic savings</div>
@@ -1648,6 +1676,7 @@ export const SaccoSavingsView: React.FC<SaccoSavingsViewProps> = ({
                 required
                 value={saccoName}
                 onChange={(e) => setSaccoName(e.target.value)}
+                placeholder="e.g. Member SACCO"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -1658,6 +1687,7 @@ export const SaccoSavingsView: React.FC<SaccoSavingsViewProps> = ({
                 required
                 value={memberNo}
                 onChange={(e) => setMemberNo(e.target.value)}
+                placeholder="e.g. SACCO-001"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -1776,14 +1806,6 @@ export const SaccoSavingsView: React.FC<SaccoSavingsViewProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setRefreshedAt(new Date().toLocaleTimeString())}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <RefreshCw className="h-3 w-3" />
-                <span>Refresh</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => {
                   setGoalType('Custom Goal');
                   setShowGoalForm((p) => !p);
@@ -1804,10 +1826,6 @@ export const SaccoSavingsView: React.FC<SaccoSavingsViewProps> = ({
               </button>
             </div>
           </div>
-
-          {refreshedAt && (
-            <div className="text-[11px] text-emerald-700">Synced SACCO balances at {refreshedAt}</div>
-          )}
 
           {showGoalForm && (
             <div className="rounded-lg border border-slate-100 bg-slate-50 p-4 space-y-3">
@@ -1942,7 +1960,7 @@ export const SaccoSavingsView: React.FC<SaccoSavingsViewProps> = ({
                   {filteredTransfers.slice(0, transferPerPage).map((tr) => (
                     <tr key={tr.id}>
                       <td className="px-6 py-3 font-medium text-slate-900">{tr.destinationName}</td>
-                      <td className="px-4 py-3 font-semibold text-emerald-700">{tr.status}</td>
+                      <td className={`px-4 py-3 font-semibold ${tr.status === 'Confirmed' ? 'text-emerald-700' : 'text-amber-700'}`}>{tr.status}</td>
                       <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900 tabular-nums">
                         {formatMoney(tr.amountUgx, tenant.currency)}
                       </td>
@@ -2069,7 +2087,9 @@ export const ReferralsView: React.FC<ReferralsViewProps> = ({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            onWithdrawReferral(tenant.id, phone, Math.max(1000, Number(amount) || 0));
+            if (available < 1000) return;
+            const payout = Math.min(available, Math.max(1000, Number(amount) || 0));
+            onWithdrawReferral(tenant.id, phone, payout);
             setShowWithdraw(false);
           }}
           className="rounded-xl border border-slate-200 bg-white p-5 flex flex-wrap items-end gap-4"
@@ -2087,14 +2107,22 @@ export const ReferralsView: React.FC<ReferralsViewProps> = ({
             <label className="block text-xs font-medium text-slate-700 mb-1">Amount ({tenant.currency})</label>
             <input
               type="number"
+              min={1000}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               className="rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
             />
           </div>
-          <button type="submit" className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white">
+          <button
+            type="submit"
+            disabled={available < 1000}
+            className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+          >
             Confirm Payout
           </button>
+          {available < 1000 && (
+            <span className="text-xs text-amber-700">Minimum 1,000 {tenant.currency} referral balance required.</span>
+          )}
         </form>
       )}
 

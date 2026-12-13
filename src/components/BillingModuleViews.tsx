@@ -241,7 +241,7 @@ export const BillingSubscriptionView: React.FC<BillingSubscriptionViewProps> = (
             </div>
             <div className="flex items-end">
               <button type="submit" className="w-full rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white">
-                Pay {formatMoney(planFees[plan], tenant.currency)} Now
+                Request {formatMoney(planFees[plan], tenant.currency)} Payment
               </button>
             </div>
           </div>
@@ -478,7 +478,7 @@ export const BillingSubscriptionView: React.FC<BillingSubscriptionViewProps> = (
           <div>
             <div className="text-slate-500">Last check</div>
             <div className="mt-1 font-medium text-slate-800">
-              {settings.autoSubscriptionPayment ? 'Checked today' : 'Not attempted'}
+              {settings.autoSubscriptionPayment ? 'Scheduled (no charge yet)' : 'Not configured'}
             </div>
             {!settings.autoSubscriptionPayment && <div className="text-[11px] text-slate-400">Never</div>}
           </div>
@@ -523,7 +523,7 @@ export const BillingSubscriptionView: React.FC<BillingSubscriptionViewProps> = (
                       <td className="px-6 py-3 font-mono font-semibold text-slate-900">{sp.reference}</td>
                       <td className="px-4 py-3 text-slate-800">{sp.plan}</td>
                       <td className="px-4 py-3 text-slate-700">{sp.method}</td>
-                      <td className="px-4 py-3 font-semibold text-emerald-700">{sp.status}</td>
+                      <td className={`px-4 py-3 font-semibold ${sp.status === 'Confirmed' ? 'text-emerald-700' : 'text-amber-700'}`}>{sp.status}</td>
                       <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900 tabular-nums">
                         {formatMoney(sp.amountUgx, tenant.currency)}
                       </td>
@@ -646,7 +646,7 @@ export const SubscriptionPaymentHistoryView: React.FC<SubscriptionPaymentHistory
                       <td className="px-6 py-3.5 font-mono font-semibold text-slate-900">{p.reference}</td>
                       <td className="px-4 py-3.5 text-slate-800">{p.plan}</td>
                       <td className="px-4 py-3.5 text-slate-700">{p.method}</td>
-                      <td className="px-4 py-3.5 font-semibold text-emerald-700">{p.status}</td>
+                      <td className={`px-4 py-3.5 font-semibold ${p.status === 'Confirmed' ? 'text-emerald-700' : 'text-amber-700'}`}>{p.status}</td>
                       <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
                         {formatMoney(p.amountUgx, tenant.currency)}
                       </td>
@@ -734,7 +734,7 @@ export const InvoicesReceiptsView: React.FC<InvoicesReceiptsViewProps> = ({ tena
             <div className="text-right">
               <div className="text-slate-500">Issued Date</div>
               <div className="mt-0.5 font-mono text-slate-900">{formatDateTime(previewDoc.issuedAt)}</div>
-              <div className="mt-1 font-semibold text-emerald-700 inline-flex items-center gap-1">
+              <div className={`mt-1 font-semibold inline-flex items-center gap-1 ${previewDoc.status === 'Paid' ? 'text-emerald-700' : 'text-amber-700'}`}>
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 <span>{previewDoc.status}</span>
               </div>
@@ -780,7 +780,7 @@ export const InvoicesReceiptsView: React.FC<InvoicesReceiptsViewProps> = ({ tena
                       <td className="px-6 py-3.5 font-mono font-semibold text-slate-900">{d.docNumber}</td>
                       <td className="px-4 py-3.5 text-slate-700">{d.type}</td>
                       <td className="px-4 py-3.5 text-slate-700">{d.description}</td>
-                      <td className="px-4 py-3.5 font-semibold text-emerald-700">{d.status}</td>
+                      <td className={`px-4 py-3.5 font-semibold ${d.status === 'Paid' ? 'text-emerald-700' : 'text-amber-700'}`}>{d.status}</td>
                       <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
                         {formatMoney(d.amountUgx, tenant.currency)}
                       </td>

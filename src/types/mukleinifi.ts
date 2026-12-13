@@ -92,7 +92,6 @@ export interface MikroTikRouter {
   lastSyncedAt: string;
   linkedAt?: string;
   syncError: string | null;
-  isTestSimulator: boolean;
 }
 
 export interface RouterEvent {

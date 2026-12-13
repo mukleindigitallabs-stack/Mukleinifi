@@ -74,7 +74,6 @@ interface SettingsAndAdminViewProps {
   onAddSite: (input: { tenantId: string; name: string; location: string; portalTitle: string; supportPhone: string }) => void;
   onUpdateSubscription: (tenantId: string, plan: SubscriptionPlan, status: SubscriptionStatus) => void;
   onSwitchTenant: (tenantId: string, asSuperAdmin?: boolean) => void;
-  onResetDemoData: () => void;
   onOpenCaptivePortal: () => void;
 }
 
@@ -190,7 +189,6 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
   onAddSite,
   onUpdateSubscription,
   onSwitchTenant,
-  onResetDemoData,
   onOpenCaptivePortal,
 }) => {
   const [subTab, setSubTab] = useState<SettingsTabId>(initialSubTab || 'general');
@@ -223,7 +221,6 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
 
   // SMS state
   const [showMamboKey, setShowMamboKey] = useState(false);
-  const [ugatextTestResult, setUgatextTestResult] = useState<string | null>(null);
 
   // Captive portal template preview modal
   const [previewTemplateId, setPreviewTemplateId] = useState<PortalTemplateId | null>(null);
@@ -234,12 +231,11 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
   const [withdrawalNameInput, setWithdrawalNameInput] = useState('');
 
   const [showBankForm, setShowBankForm] = useState(false);
-  const [bankNameInput, setBankNameInput] = useState(settings.bankName || 'Stanbic Bank Uganda');
+  const [bankNameInput, setBankNameInput] = useState(settings.bankName || '');
   const [bankAcctNoInput, setBankAcctNoInput] = useState(settings.bankAccountNumber || '');
   const [bankAcctNameInput, setBankAcctNameInput] = useState(settings.bankAccountName || activeTenant.ownerName);
 
   const [show2faModal, setShow2faModal] = useState(false);
-  const [totpCode, setTotpCode] = useState('');
 
   // Sites forms
   const [siteModalMode, setSiteModalMode] = useState<'link' | 'new' | null>(null);
@@ -443,14 +439,6 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
           >
             <Shield className="h-3.5 w-3.5" />
             <span>{showSuperAdmin ? 'Back to Settings' : 'Super Admin Panel'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onResetDemoData}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>Reset Demo Data</span>
           </button>
         </div>
       </div>
@@ -1221,18 +1209,24 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
                         <span>Verified Operator</span>
                       </span>
                     ) : settings.ispVerificationStatus === 'Pending' ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          patchSetting(
-                            { ispVerificationStatus: 'Verified', showVerifiedAttribution: true },
-                            'ISP attribution verified',
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-200"
-                      >
-                        <span>Verification Pending · Approve Demo</span>
-                      </button>
+                      currentUser.role === 'SuperAdmin' ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchSetting(
+                              { ispVerificationStatus: 'Verified', showVerifiedAttribution: true },
+                              'ISP attribution verified',
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-200"
+                        >
+                          <span>Verification Pending · Approve</span>
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+                          <span>Verification Pending — awaiting admin review</span>
+                        </span>
+                      )
                     ) : (
                       <button
                         type="button"
@@ -1784,23 +1778,6 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
                     <Check className="h-3.5 w-3.5" />
                     <span>Save credentials</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setUgatextTestResult(
-                        settings.ugatextAccount || settings.ugatextClientId
-                          ? 'UgaText API reachable · Sender ID ready'
-                          : 'Enter UgaText Account ID & Client ID first',
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    <Radio className="h-3.5 w-3.5 text-teal-600" />
-                    <span>Check connection</span>
-                  </button>
-                  {ugatextTestResult && (
-                    <span className="text-xs font-medium text-teal-700">{ugatextTestResult}</span>
-                  )}
                 </div>
               </div>
 
@@ -2246,7 +2223,7 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
                     type="button"
                     onClick={() => {
                       setWithdrawalFormMode('backup');
-                      setWithdrawalPhoneInput(settings.backupWithdrawalPhone || '+256 ');
+                      setWithdrawalPhoneInput(settings.backupWithdrawalPhone || '');
                       setWithdrawalNameInput(settings.backupWithdrawalName || activeTenant.ownerName);
                     }}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-700"
@@ -2458,31 +2435,10 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
                 )}
 
                 {show2faModal && !settings.personal2FAEnabled && (
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3 max-w-md">
-                    <div className="text-xs font-semibold text-slate-900">Set up Authenticator App</div>
-                    <div className="text-[11px] text-slate-600">
-                      Add secret key <span className="font-mono font-semibold text-slate-900">MUKL-2FA-{activeTenant.slug.slice(0, 4).toUpperCase()}-94XQ</span> to Google Authenticator or Authy, then confirm below.
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        maxLength={6}
-                        value={totpCode}
-                        onChange={(e) => setTotpCode(e.target.value)}
-                        placeholder="6-digit code"
-                        className="w-32 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          patchSetting({ personal2FAEnabled: true }, 'Personal 2FA enabled');
-                          setTotpCode('');
-                          setShow2faModal(false);
-                        }}
-                        className="rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white"
-                      >
-                        Verify &amp; Activate
-                      </button>
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2 max-w-md">
+                    <div className="text-xs font-semibold text-amber-900">TOTP Verification Required</div>
+                    <div className="text-[11px] leading-relaxed text-amber-800">
+                      Authenticator-based two-factor enrollment requires Firebase Multi-Factor Authentication (MFA) to be enabled in your authentication project before a secret can be issued and verified.
                     </div>
                   </div>
                 )}

@@ -29,7 +29,6 @@ interface RoutersViewProps {
     apiUsername: string;
     integrationMode: RouterIntegrationMode;
     nasIdentifier: string;
-    isTestSimulator: boolean;
   }) => Promise<MikroTikRouter>;
   onCreateRouterSetupLink: (router: MikroTikRouter) => Promise<string>;
   onGetRouterSetupStatus: (tenantId: string, routerId: string) => Promise<{ linked: boolean; linkedAt: string | null }>;
@@ -42,7 +41,7 @@ interface RoutersViewProps {
     portalTitle: string;
     supportPhone: string;
   }) => void;
-  onTestConnectivity: (routerId: string, forceOnline?: boolean) => Promise<{ ok: boolean; error?: string; simulated?: boolean }>;
+  onTestConnectivity: (routerId: string) => Promise<{ ok: boolean; error?: string }>;
   onSyncVouchers: (routerId: string) => Promise<{ ok: boolean; syncedCount: number; error?: string }>;
   onDisconnectSession: (sessionId: string) => void;
 }
@@ -88,11 +87,10 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
   const [apiUsername, setApiUsername] = useState('mukleinifi-api');
   const [integrationMode, setIntegrationMode] = useState<RouterIntegrationMode>('Hybrid');
   const [nasIdentifier, setNasIdentifier] = useState('');
-  const [isTestSimulator, setIsTestSimulator] = useState(false);
 
   const [newSiteName, setNewSiteName] = useState('');
   const [newSiteLocation, setNewSiteLocation] = useState('');
-  const [newSitePhone, setNewSitePhone] = useState('+256 772 000 000');
+  const [newSitePhone, setNewSitePhone] = useState('');
 
   const onlineRouters = useMemo(() => routers.filter((r) => r.status === 'Online'), [routers]);
   const offlineRouters = useMemo(() => routers.filter((r) => r.status !== 'Online'), [routers]);
@@ -101,10 +99,6 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
     activeTab === 'online' ? onlineRouters : activeTab === 'offline' ? offlineRouters : routers;
 
   const handlePrepareRouterLink = async (router: MikroTikRouter) => {
-    if (router.isTestSimulator) {
-      setFeedback({ type: 'err', text: 'A terminal setup command is only available for a physical MikroTik router.' });
-      return;
-    }
 
     setSetupLinkBusyRouterId(router.id);
     setSetupLinkError(null);
@@ -152,18 +146,12 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
         apiUsername,
         integrationMode,
         nasIdentifier: nasIdentifier || `nas-${routerName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
-        isTestSimulator,
       });
       setName('');
       setNasIdentifier('');
-      setIsTestSimulator(false);
       setShowAddForm(false);
       setSetupStep(1);
-      if (router.isTestSimulator) {
-        setFeedback({ type: 'ok', text: `Router simulator "${routerName}" saved.` });
-      } else {
-        await handlePrepareRouterLink(router);
-      }
+      await handlePrepareRouterLink(router);
     } catch (error) {
       setFeedback({ type: 'err', text: error instanceof Error ? error.message : 'Unable to save the router.' });
     } finally {
@@ -249,21 +237,19 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
     setFeedback({ type: 'ok', text: 'Hotspot site created and ready for MikroTik assignment.' });
   };
 
-  const handleTest = async (router: MikroTikRouter, forceOnline = false) => {
+  const handleTest = async (router: MikroTikRouter) => {
     if (!router.host.trim()) {
       setFeedback({ type: 'err', text: 'Add a management IP or VPN address before testing RouterOS API reachability.' });
       return;
     }
     setBusyRouterId(router.id);
     setFeedback(null);
-    const res = await onTestConnectivity(router.id, forceOnline);
+    const res = await onTestConnectivity(router.id);
     setBusyRouterId(null);
     if (res.ok) {
       setFeedback({
         type: 'ok',
-        text: res.simulated
-          ? `Lab simulator responded for ${router.name} (${router.host}).`
-          : `${router.name} TCP endpoint ${router.host}:${router.apiPort} is reachable. RouterOS authentication was not tested.`,
+        text: `${router.name} TCP endpoint ${router.host}:${router.apiPort} is reachable. RouterOS authentication was not tested.`,
       });
     } else {
       setFeedback({ type: 'err', text: res.error || `Unable to connect to ${router.name}.` });
@@ -379,6 +365,7 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                 type="text"
                 value={newSitePhone}
                 onChange={(e) => setNewSitePhone(e.target.value)}
+                placeholder="+256 772 000 000"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -463,10 +450,6 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900">
                 Pairing uses verified HTTPS on TCP 443 and does not open RouterOS API ports. RouterOS device mode must allow Fetch and Scheduler for recurring check-ins; if either is blocked, MikroTik requires physical confirmation to enable it. For future live management, use API-SSL on 8729 or HTTPS REST through www-ssl with a trusted certificate; keep it behind a VPN or allowlist and leave plain API/HTTP disabled.
               </div>
-              <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-3 text-xs text-slate-700">
-                <input type="checkbox" checked={isTestSimulator} onChange={(e) => setIsTestSimulator(e.target.checked)} className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-600" />
-                <span><strong>Use RouterOS Lab Simulator</strong><br /><span className="text-slate-500">Test with a private or local address without contacting a physical router.</span></span>
-              </label>
             </section>
           )}
 
@@ -612,7 +595,7 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
             ).length;
             const routerSessions = sessions.filter((s) => s.routerId === router.id).length;
             const isBusy = busyRouterId === router.id;
-            const apiStatusLabel = router.status === 'Online' && !router.isTestSimulator
+            const apiStatusLabel = router.status === 'Online'
               ? 'Port Reachable'
               : router.linkedAt
                 ? !router.host ? 'API Not Configured' : router.lastTestedAt ? 'API Unreachable' : 'API Not Tested'
@@ -637,7 +620,6 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                         {apiStatusLabel}
                       </span>
                       {router.linkedAt && <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-800">Paired</span>}
-                      {router.isTestSimulator && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">Simulator</span>}
                     </div>
                   </div>
 
@@ -663,7 +645,7 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                     <div>
                       <span className="text-slate-500">Resources &amp; Sessions</span>
                       <div className="mt-0.5 font-mono text-slate-700 tabular-nums">
-                        {router.isTestSimulator ? `CPU ${router.cpuLoad}% · RAM ${router.memoryPct}% · ${routerSessions} live` : `Metrics unavailable · ${routerSessions} app sessions`}
+                        {`Metrics unavailable · ${routerSessions} app sessions`}
                       </div>
                     </div>
                   </div>
@@ -684,12 +666,12 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {!router.isTestSimulator && <button type="button" disabled={setupLinkBusyRouterId === router.id} onClick={() => void handlePrepareRouterLink(router)} className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-50 whitespace-nowrap"><Copy className="h-3.5 w-3.5" /><span>{setupLinkBusyRouterId === router.id ? 'Preparing…' : 'Get Setup Command'}</span></button>}
+                  <button type="button" disabled={setupLinkBusyRouterId === router.id} onClick={() => void handlePrepareRouterLink(router)} className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-50 whitespace-nowrap"><Copy className="h-3.5 w-3.5" /><span>{setupLinkBusyRouterId === router.id ? 'Preparing…' : 'Get Setup Command'}</span></button>
                   {router.linkedAt && <button type="button" disabled={setupLinkBusyRouterId === router.id} onClick={() => void handleRevokeRouterLink(router)} className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 whitespace-nowrap"><Unplug className="h-3.5 w-3.5" /><span>Revoke Link</span></button>}
                   <button
                     type="button"
                     disabled={isBusy || !router.host.trim()}
-                    onClick={() => handleTest(router, router.status === 'Offline')}
+                    onClick={() => handleTest(router)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
                   >
                     <Activity className="h-3.5 w-3.5" />

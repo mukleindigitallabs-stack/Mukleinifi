@@ -436,8 +436,8 @@ export const IpBindingsView: React.FC<IpBindingsViewProps> = ({
 
   const [routerId, setRouterId] = useState(routers[0]?.id || '');
   const [macAddress, setMacAddress] = useState('');
-  const [address, setAddress] = useState('172.16.40.10');
-  const [toAddress, setToAddress] = useState('172.16.40.10');
+  const [address, setAddress] = useState('');
+  const [toAddress, setToAddress] = useState('');
   const [type, setType] = useState<IpBinding['type']>('bypassed');
   const [comment, setComment] = useState('');
 
@@ -522,6 +522,7 @@ export const IpBindingsView: React.FC<IpBindingsViewProps> = ({
                 type="text"
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
+                placeholder="172.16.40.10"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -531,6 +532,7 @@ export const IpBindingsView: React.FC<IpBindingsViewProps> = ({
                 type="text"
                 value={toAddress}
                 onChange={(e) => setToAddress(e.target.value)}
+                placeholder="172.16.40.10"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -695,10 +697,10 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
 
   const [username, setUsername] = useState('');
   const [fullName, setFullName] = useState('');
-  const [phone, setPhone] = useState('+256 7');
+  const [phone, setPhone] = useState('');
   const [packageId, setPackageId] = useState(packages[0]?.id || '');
   const [routerId, setRouterId] = useState(routers[0]?.id || '');
-  const [staticIp, setStaticIp] = useState('10.10.20.25');
+  const [staticIp, setStaticIp] = useState('');
 
   const counts = useMemo(
     () => ({
@@ -740,12 +742,14 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
       phone: phone.trim(),
       packageId: packageId || packages[0]?.id || '',
       routerId: routerId || routers[0]?.id || '',
-      staticIp: staticIp.trim() || '10.10.20.99',
+      staticIp: staticIp.trim(),
       status: 'Pending Registration',
       expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
     });
     setUsername('');
     setFullName('');
+    setPhone('');
+    setStaticIp('');
     setShowForm(false);
   };
 
@@ -842,6 +846,7 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
                 type="text"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
+                placeholder="+256 772 000 000"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -866,6 +871,7 @@ export const PppoeUsersView: React.FC<PppoeUsersViewProps> = ({
                   type="text"
                   value={staticIp}
                   onChange={(e) => setStaticIp(e.target.value)}
+                  placeholder="10.10.20.25"
                   className="w-1/2 rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
                 />
                 <select
@@ -1566,7 +1572,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
   const [showForm, setShowForm] = useState(false);
 
   const [name, setName] = useState('');
-  const [phone, setPhone] = useState('+256 7');
+  const [phone, setPhone] = useState('');
   const [siteId, setSiteId] = useState(sites[0]?.id || '');
   const [source, setSource] = useState<LeadRecord['source']>('Captive Portal');
   const [notes, setNotes] = useState('');
@@ -1669,6 +1675,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                 required
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
+                placeholder="+256 772 000 000"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -1826,21 +1833,27 @@ export const CustomerAnalyticsView: React.FC<CustomerAnalyticsViewProps> = ({
 
   const dailyUsagePoints = useMemo(() => {
     const count = range === 'week' ? 7 : 30;
-    const totalBaseMb = Math.max(
-      4200,
-      customers.reduce((s, c) => s + c.totalDataMb, 0) + sessions.reduce((s, ses) => s + ses.rxMb + ses.txMb, 0),
-    );
+    const mbByDay: Record<string, number> = {};
+    sessions.forEach((ses) => {
+      const key = ses.startedAt.slice(0, 10);
+      mbByDay[key] = (mbByDay[key] || 0) + ses.rxMb + ses.txMb;
+    });
+    customers.forEach((c) => {
+      if (c.totalDataMb <= 0) return;
+      const key = (c.lastSeenAt || c.createdAt).slice(0, 10);
+      mbByDay[key] = (mbByDay[key] || 0) + c.totalDataMb;
+    });
     const out: Array<{ label: string; shortLabel: string; gb: number }> = [];
     for (let i = count - 1; i >= 0; i -= 1) {
       const d = new Date(Date.now() - i * 86_400_000);
-      const wave = 0.65 + ((i * 37) % 60) / 100;
+      const key = d.toISOString().slice(0, 10);
       out.push({
         label: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
         shortLabel:
           range === 'week'
             ? d.toLocaleDateString('en-US', { weekday: 'short' })
             : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        gb: Number((((totalBaseMb / count) * wave) / 1024).toFixed(1)),
+        gb: Number(((mbByDay[key] || 0) / 1024).toFixed(1)),
       });
     }
     return out;
@@ -1849,19 +1862,19 @@ export const CustomerAnalyticsView: React.FC<CustomerAnalyticsViewProps> = ({
   const retentionTrend = useMemo(() => {
     const now = new Date();
     const out: Array<{ month: string; customers: number; rate: number }> = [];
-    const baseCount = Math.max(1, customers.length);
     for (let i = 5; i >= 0; i -= 1) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const rate = Math.min(98, Math.max(45, retentionRate - i * 3));
-      const count = Math.max(1, Math.round(baseCount * ((6 - i) / 6)));
+      const monthStart = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const monthEndMs = new Date(now.getFullYear(), now.getMonth() - i + 1, 0, 23, 59, 59, 999).getTime();
+      const cohort = customers.filter((c) => new Date(c.createdAt).getTime() <= monthEndMs);
+      const retained = cohort.filter((c) => c.status !== 'Expired' && c.status !== 'Suspended').length;
       out.push({
-        month: d.toLocaleDateString('en-US', { month: 'short' }),
-        customers: count,
-        rate,
+        month: monthStart.toLocaleDateString('en-US', { month: 'short' }),
+        customers: cohort.length,
+        rate: cohort.length > 0 ? Math.round((retained / cohort.length) * 100) : 0,
       });
     }
     return out;
-  }, [customers.length, retentionRate]);
+  }, [customers]);
 
   const topDataUsers = useMemo(() => {
     const q = topSearch.trim().toLowerCase();
@@ -1944,7 +1957,7 @@ export const CustomerAnalyticsView: React.FC<CustomerAnalyticsViewProps> = ({
             style={{ gridTemplateColumns: `repeat(${dailyUsagePoints.length}, minmax(0, 1fr))` }}
           >
             {dailyUsagePoints.map((pt, idx) => {
-              const pct = Math.max(8, Math.round((pt.gb / maxGb) * 100));
+              const pct = pt.gb <= 0 ? 0 : Math.max(8, Math.round((pt.gb / maxGb) * 100));
               const showLabel = range === 'week' || idx % 5 === 0 || idx === dailyUsagePoints.length - 1;
               return (
                 <div key={`${pt.label}-${idx}`} className="flex flex-col items-center justify-end h-full gap-1">
@@ -2053,7 +2066,7 @@ export const CustomerAnalyticsView: React.FC<CustomerAnalyticsViewProps> = ({
               const step = 600 / retentionTrend.length;
               const barW = 28;
               const x = idx * step + (step - barW) / 2;
-              const barH = Math.max(8, (m.customers / maxTrendCustomers) * 130);
+              const barH = m.customers <= 0 ? 0 : Math.max(8, (m.customers / maxTrendCustomers) * 130);
               return (
                 <rect
                   key={m.month}

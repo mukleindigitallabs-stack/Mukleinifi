@@ -40,7 +40,7 @@ export const SystemUsersView: React.FC<SystemUsersViewProps> = ({
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('+256 7');
+  const [phone, setPhone] = useState('');
   const [role, setRole] = useState<StaffRole>('Customer Support');
   const [accessRoleId, setAccessRoleId] = useState(accessRoles[1]?.id || accessRoles[0]?.id || 'role_support');
   const [selectedStaffId, setSelectedStaffId] = useState<string | null>(null);
@@ -72,7 +72,7 @@ export const SystemUsersView: React.FC<SystemUsersViewProps> = ({
     });
     setName('');
     setEmail('');
-    setPhone('+256 7');
+    setPhone('');
     setShowForm(false);
   };
 

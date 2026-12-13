@@ -86,6 +86,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
     store,
     currentUser,
     firebaseUser,
+    authReady,
     cloudSyncing,
     cloudStatus,
     signInWithGoogle,
@@ -155,7 +156,6 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
     addStaffMember,
     updateStaffMember,
     updateTenantSubscription,
-    resetDemoData,
   } = useMukleinifiStore();
 
   const { hideAmounts, toggleHideAmounts } = usePrivacy();
@@ -218,153 +218,165 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
     };
   }, []);
 
+  const [onboardingBusiness, setOnboardingBusiness] = useState('');
+  const [onboardingPhone, setOnboardingPhone] = useState('');
+  const [onboardingCity, setOnboardingCity] = useState('');
+  const [onboardingSite, setOnboardingSite] = useState('');
+  const [onboardingPlan, setOnboardingPlan] = useState<'Starter' | 'Growth' | 'Enterprise'>('Starter');
+  const [onboardingError, setOnboardingError] = useState<string | null>(null);
+
   const activeTenant = useMemo(
-    () => store.tenants.find((t) => t.id === currentUser.tenantId) || store.tenants[0],
+    () => store.tenants.find((t) => t.id === currentUser.tenantId) || store.tenants[0] || null,
     [currentUser.tenantId, store.tenants],
   );
 
   const activeSettings = useMemo(
-    () => store.tenantSettings[activeTenant.id] || createDefaultTenantSettings(activeTenant),
+    () =>
+      activeTenant
+        ? store.tenantSettings[activeTenant.id] || createDefaultTenantSettings(activeTenant)
+        : null,
     [activeTenant, store.tenantSettings],
   );
 
+  const activeTenantId = activeTenant?.id || '';
+
   // Strict multi-tenant isolation for active workspace
   const tenantSites = useMemo(
-    () => store.sites.filter((s) => s.tenantId === activeTenant.id),
-    [activeTenant.id, store.sites],
+    () => store.sites.filter((s) => s.tenantId === activeTenantId),
+    [activeTenantId, store.sites],
   );
   const tenantRouters = useMemo(
-    () => store.routers.filter((r) => r.tenantId === activeTenant.id),
-    [activeTenant.id, store.routers],
+    () => store.routers.filter((r) => r.tenantId === activeTenantId),
+    [activeTenantId, store.routers],
   );
   const tenantEvents = useMemo(
-    () => store.routerEvents.filter((e) => e.tenantId === activeTenant.id),
-    [activeTenant.id, store.routerEvents],
+    () => store.routerEvents.filter((e) => e.tenantId === activeTenantId),
+    [activeTenantId, store.routerEvents],
   );
   const tenantPackages = useMemo(
-    () => store.packages.filter((p) => p.tenantId === activeTenant.id),
-    [activeTenant.id, store.packages],
+    () => store.packages.filter((p) => p.tenantId === activeTenantId),
+    [activeTenantId, store.packages],
   );
   const tenantBatches = useMemo(
-    () => store.voucherBatches.filter((b) => b.tenantId === activeTenant.id),
-    [activeTenant.id, store.voucherBatches],
+    () => store.voucherBatches.filter((b) => b.tenantId === activeTenantId),
+    [activeTenantId, store.voucherBatches],
   );
   const tenantVouchers = useMemo(
-    () => store.vouchers.filter((v) => v.tenantId === activeTenant.id),
-    [activeTenant.id, store.vouchers],
+    () => store.vouchers.filter((v) => v.tenantId === activeTenantId),
+    [activeTenantId, store.vouchers],
   );
   const tenantCustomers = useMemo(
-    () => store.customers.filter((c) => c.tenantId === activeTenant.id),
-    [activeTenant.id, store.customers],
+    () => store.customers.filter((c) => c.tenantId === activeTenantId),
+    [activeTenantId, store.customers],
   );
   const tenantSessions = useMemo(
-    () => store.sessions.filter((s) => s.tenantId === activeTenant.id),
-    [activeTenant.id, store.sessions],
+    () => store.sessions.filter((s) => s.tenantId === activeTenantId),
+    [activeTenantId, store.sessions],
   );
   const tenantPayments = useMemo(
-    () => store.payments.filter((p) => p.tenantId === activeTenant.id),
-    [activeTenant.id, store.payments],
+    () => store.payments.filter((p) => p.tenantId === activeTenantId),
+    [activeTenantId, store.payments],
   );
   const tenantRadiusLogs = useMemo(
-    () => store.radiusLogs.filter((r) => r.tenantId === activeTenant.id),
-    [activeTenant.id, store.radiusLogs],
+    () => store.radiusLogs.filter((r) => r.tenantId === activeTenantId),
+    [activeTenantId, store.radiusLogs],
   );
   const tenantStaff = useMemo(
-    () => store.staff.filter((s) => s.tenantId === activeTenant.id),
-    [activeTenant.id, store.staff],
+    () => store.staff.filter((s) => s.tenantId === activeTenantId),
+    [activeTenantId, store.staff],
   );
   const tenantIpBindings = useMemo(
-    () => store.ipBindings.filter((b) => b.tenantId === activeTenant.id),
-    [activeTenant.id, store.ipBindings],
+    () => store.ipBindings.filter((b) => b.tenantId === activeTenantId),
+    [activeTenantId, store.ipBindings],
   );
   const tenantPppoeUsers = useMemo(
-    () => store.pppoeUsers.filter((u) => u.tenantId === activeTenant.id),
-    [activeTenant.id, store.pppoeUsers],
+    () => store.pppoeUsers.filter((u) => u.tenantId === activeTenantId),
+    [activeTenantId, store.pppoeUsers],
   );
   const tenantBlockedDevices = useMemo(
-    () => store.blockedDevices.filter((d) => d.tenantId === activeTenant.id),
-    [activeTenant.id, store.blockedDevices],
+    () => store.blockedDevices.filter((d) => d.tenantId === activeTenantId),
+    [activeTenantId, store.blockedDevices],
   );
   const tenantLoyaltyTx = useMemo(
-    () => store.loyaltyTransactions.filter((t) => t.tenantId === activeTenant.id),
-    [activeTenant.id, store.loyaltyTransactions],
+    () => store.loyaltyTransactions.filter((t) => t.tenantId === activeTenantId),
+    [activeTenantId, store.loyaltyTransactions],
   );
   const tenantFeedbacks = useMemo(
-    () => store.feedbacks.filter((f) => f.tenantId === activeTenant.id),
-    [activeTenant.id, store.feedbacks],
+    () => store.feedbacks.filter((f) => f.tenantId === activeTenantId),
+    [activeTenantId, store.feedbacks],
   );
   const tenantLeads = useMemo(
-    () => store.leads.filter((l) => l.tenantId === activeTenant.id),
-    [activeTenant.id, store.leads],
+    () => store.leads.filter((l) => l.tenantId === activeTenantId),
+    [activeTenantId, store.leads],
   );
   const tenantExpenses = useMemo(
-    () => store.expenses.filter((e) => e.tenantId === activeTenant.id),
-    [activeTenant.id, store.expenses],
+    () => store.expenses.filter((e) => e.tenantId === activeTenantId),
+    [activeTenantId, store.expenses],
   );
   const tenantAgents = useMemo(
-    () => store.voucherAgents.filter((a) => a.tenantId === activeTenant.id),
-    [activeTenant.id, store.voucherAgents],
+    () => store.voucherAgents.filter((a) => a.tenantId === activeTenantId),
+    [activeTenantId, store.voucherAgents],
   );
   const tenantWithdrawals = useMemo(
-    () => store.withdrawals.filter((w) => w.tenantId === activeTenant.id),
-    [activeTenant.id, store.withdrawals],
+    () => store.withdrawals.filter((w) => w.tenantId === activeTenantId),
+    [activeTenantId, store.withdrawals],
   );
   const tenantReferrals = useMemo(
-    () => store.referrals.filter((r) => r.tenantId === activeTenant.id),
-    [activeTenant.id, store.referrals],
+    () => store.referrals.filter((r) => r.tenantId === activeTenantId),
+    [activeTenantId, store.referrals],
   );
   const tenantReferralWithdrawals = useMemo(
-    () => store.referralWithdrawals.filter((w) => w.tenantId === activeTenant.id),
-    [activeTenant.id, store.referralWithdrawals],
+    () => store.referralWithdrawals.filter((w) => w.tenantId === activeTenantId),
+    [activeTenantId, store.referralWithdrawals],
   );
   const tenantAccessPoints = useMemo(
-    () => store.accessPoints.filter((ap) => ap.tenantId === activeTenant.id),
-    [activeTenant.id, store.accessPoints],
+    () => store.accessPoints.filter((ap) => ap.tenantId === activeTenantId),
+    [activeTenantId, store.accessPoints],
   );
   const tenantEquipment = useMemo(
-    () => store.equipment.filter((eq) => eq.tenantId === activeTenant.id),
-    [activeTenant.id, store.equipment],
+    () => store.equipment.filter((eq) => eq.tenantId === activeTenantId),
+    [activeTenantId, store.equipment],
   );
   const tenantLoadBalancing = useMemo(
-    () => store.loadBalancingRules.filter((r) => r.tenantId === activeTenant.id),
-    [activeTenant.id, store.loadBalancingRules],
+    () => store.loadBalancingRules.filter((r) => r.tenantId === activeTenantId),
+    [activeTenantId, store.loadBalancingRules],
   );
   const tenantAds = useMemo(
-    () => store.advertisements.filter((a) => a.tenantId === activeTenant.id),
-    [activeTenant.id, store.advertisements],
+    () => store.advertisements.filter((a) => a.tenantId === activeTenantId),
+    [activeTenantId, store.advertisements],
   );
   const tenantMessages = useMemo(
-    () => store.messages.filter((m) => m.tenantId === activeTenant.id),
-    [activeTenant.id, store.messages],
+    () => store.messages.filter((m) => m.tenantId === activeTenantId),
+    [activeTenantId, store.messages],
   );
   const tenantCampaigns = useMemo(
-    () => store.campaigns.filter((c) => c.tenantId === activeTenant.id),
-    [activeTenant.id, store.campaigns],
+    () => store.campaigns.filter((c) => c.tenantId === activeTenantId),
+    [activeTenantId, store.campaigns],
   );
   const tenantTickets = useMemo(
-    () => store.tickets.filter((t) => t.tenantId === activeTenant.id),
-    [activeTenant.id, store.tickets],
+    () => store.tickets.filter((t) => t.tenantId === activeTenantId),
+    [activeTenantId, store.tickets],
   );
   const tenantSubPayments = useMemo(
-    () => store.subscriptionPayments.filter((p) => p.tenantId === activeTenant.id),
-    [activeTenant.id, store.subscriptionPayments],
+    () => store.subscriptionPayments.filter((p) => p.tenantId === activeTenantId),
+    [activeTenantId, store.subscriptionPayments],
   );
   const tenantBillingDocs = useMemo(
-    () => store.billingDocuments.filter((d) => d.tenantId === activeTenant.id),
-    [activeTenant.id, store.billingDocuments],
+    () => store.billingDocuments.filter((d) => d.tenantId === activeTenantId),
+    [activeTenantId, store.billingDocuments],
   );
   const tenantReportDownloads = useMemo(
-    () => store.reportDownloads.filter((d) => d.tenantId === activeTenant.id),
-    [activeTenant.id, store.reportDownloads],
+    () => store.reportDownloads.filter((d) => d.tenantId === activeTenantId),
+    [activeTenantId, store.reportDownloads],
   );
   const tenantSaccoState = useMemo(
     () => ({
       ...store.saccoState,
-      instructions: store.saccoState.instructions.filter((i) => i.tenantId === activeTenant.id),
-      destinations: store.saccoState.destinations.filter((d) => d.tenantId === activeTenant.id),
-      transfers: store.saccoState.transfers.filter((t) => t.tenantId === activeTenant.id),
+      instructions: store.saccoState.instructions.filter((i) => i.tenantId === activeTenantId),
+      destinations: store.saccoState.destinations.filter((d) => d.tenantId === activeTenantId),
+      transfers: store.saccoState.transfers.filter((t) => t.tenantId === activeTenantId),
     }),
-    [activeTenant.id, store.saccoState],
+    [activeTenantId, store.saccoState],
   );
   const availableOnlineBalance = useMemo(() => {
     const collected = tenantPayments
@@ -543,15 +555,6 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
           const fullName = `${firstName} ${lastName}`.trim();
           const credential = await createUserWithEmailAndPassword(auth, email, password);
           await updateProfile(credential.user, { displayName: fullName });
-          registerOperatorTenant({
-            businessName: `${fullName} Network`,
-            ownerName: fullName,
-            email,
-            phone: '',
-            city: 'Kampala',
-            siteName: 'Main Site',
-            plan: 'Starter',
-          });
           onPageChange('workspace');
         }}
         onLogin={async (email, password) => {
@@ -560,6 +563,150 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
         }}
         onResetPassword={(email) => sendPasswordResetEmail(auth, email)}
       />
+    );
+  }
+
+  if (!authReady || cloudSyncing) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="rounded-2xl border border-slate-200 bg-white px-8 py-6 text-center shadow-sm">
+          <div className="mx-auto h-6 w-6 animate-spin rounded-full border-2 border-teal-600 border-t-transparent" />
+          <p className="mt-3 text-sm font-medium text-slate-700">Loading your Mukleinifi workspace…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!firebaseUser) {
+    return (
+      <AccountAccessPage
+        onBack={() => onPageChange('landing')}
+        onCreateAccount={async ({ email, firstName, lastName, password }) => {
+          const fullName = `${firstName} ${lastName}`.trim();
+          const credential = await createUserWithEmailAndPassword(auth, email, password);
+          await updateProfile(credential.user, { displayName: fullName });
+          onPageChange('workspace');
+        }}
+        onLogin={async (email, password) => {
+          await signInWithEmailAndPassword(auth, email, password);
+          onPageChange('workspace');
+        }}
+        onResetPassword={(email) => sendPasswordResetEmail(auth, email)}
+      />
+    );
+  }
+
+  if (!activeTenant || !activeSettings) {
+    const handleCreateWorkspace = (e: React.FormEvent) => {
+      e.preventDefault();
+      setOnboardingError(null);
+      if (!onboardingBusiness.trim() || onboardingPhone.trim().length < 4) {
+        setOnboardingError('Enter a business name and a valid phone number (at least 4 characters).');
+        return;
+      }
+      registerOperatorTenant({
+        businessName: onboardingBusiness.trim(),
+        ownerName: firebaseUser.displayName || currentUser.name || firebaseUser.email || 'Operator',
+        email: firebaseUser.email || currentUser.email || '',
+        phone: onboardingPhone.trim(),
+        city: onboardingCity.trim() || 'Kampala',
+        siteName: onboardingSite.trim() || 'Main Hotspot Site',
+        plan: onboardingPlan,
+      });
+    };
+
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+          <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-4">
+            <div>
+              <h1 className="text-xl font-bold text-slate-900">Create Operator Workspace</h1>
+              <p className="mt-1 text-xs text-slate-500">
+                Signed in as {firebaseUser.email}. Set up your ISP or hotspot business to begin.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void signOutGoogle()}
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+            >
+              Sign out
+            </button>
+          </div>
+
+          <form onSubmit={handleCreateWorkspace} className="mt-5 space-y-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Business / ISP Name</label>
+              <input
+                type="text"
+                required
+                value={onboardingBusiness}
+                onChange={(e) => setOnboardingBusiness(e.target.value)}
+                placeholder="e.g. Metro Fiber & Wi-Fi"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Support / Business Phone</label>
+                <input
+                  type="tel"
+                  required
+                  value={onboardingPhone}
+                  onChange={(e) => setOnboardingPhone(e.target.value)}
+                  placeholder="+256 772 000 000"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">City</label>
+                <input
+                  type="text"
+                  value={onboardingCity}
+                  onChange={(e) => setOnboardingCity(e.target.value)}
+                  placeholder="Kampala"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">First Hotspot Site</label>
+                <input
+                  type="text"
+                  value={onboardingSite}
+                  onChange={(e) => setOnboardingSite(e.target.value)}
+                  placeholder="e.g. Central Plaza"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Subscription Plan</label>
+                <select
+                  value={onboardingPlan}
+                  onChange={(e) => setOnboardingPlan(e.target.value as 'Starter' | 'Growth' | 'Enterprise')}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+                >
+                  <option value="Starter">Starter (3 routers)</option>
+                  <option value="Growth">Growth (10 routers)</option>
+                  <option value="Enterprise">Enterprise (30 routers)</option>
+                </select>
+              </div>
+            </div>
+            {onboardingError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {onboardingError}
+              </div>
+            )}
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-700"
+            >
+              Create Workspace
+            </button>
+          </form>
+        </div>
+      </div>
     );
   }
 
@@ -1245,7 +1392,6 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
               onAddSite={addHotspotSite}
               onUpdateSubscription={updateTenantSubscription}
               onSwitchTenant={switchTenant}
-              onResetDemoData={resetDemoData}
               onOpenCaptivePortal={() => handleNavigate('captive-portal')}
             />
           )}
@@ -1270,7 +1416,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
             />
           )}
 
-          {/* Self-Service Captive Portal Simulator */}
+          {/* Self-Service Captive Portal Preview */}
           {(activeId === 'portal' || activeId === 'captive-portal') && (
             <CaptivePortalView
               tenant={activeTenant}

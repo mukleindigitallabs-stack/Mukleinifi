@@ -68,7 +68,7 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
       || '';
   });
   const [payMethod, setPayMethod] = useState<'MTN Mobile Money' | 'Airtel Money'>('MTN Mobile Money');
-  const [phone, setPhone] = useState('+256 772 ');
+  const [phone, setPhone] = useState('');
   const [buyerName, setBuyerName] = useState('');
   const [purchasing, setPurchasing] = useState(false);
   const [showUsageLookup, setShowUsageLookup] = useState(false);
@@ -76,16 +76,8 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
   const [usageCode, setUsageCode] = useState('');
   const [usageResult, setUsageResult] = useState<Voucher | null>(null);
   const [deviceId] = useState(() => {
-    const key = `mukleinifi_portal_device_${tenant.id}`;
-    try {
-      const stored = localStorage.getItem(key);
-      if (stored) return stored;
-      const generated = Array.from({ length: 6 }, () => Math.floor(Math.random() * 256).toString(16).padStart(2, '0')).join(':').toUpperCase();
-      localStorage.setItem(key, generated);
-      return generated;
-    } catch {
-      return 'AVAILABLE WHEN DEVICE STORAGE IS ENABLED';
-    }
+    const macParam = new URLSearchParams(window.location.search).get('mac')?.trim();
+    return macParam || 'Assigned on router login';
   });
 
   const [showFeedbackBox, setShowFeedbackBox] = useState(false);
@@ -136,7 +128,7 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
       const paymentRes = await onPurchasePackage({
         tenantId: tenant.id,
         method: 'Manual Cash',
-        phone: '+256 700 000 000',
+        phone: phone.trim(),
         customerName: 'Free Trial Guest',
         packageId: targetPkg.id,
         siteId: activeSite?.id || '',
@@ -284,7 +276,7 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
               <details className="rounded-lg border border-white/10 bg-black/10"><summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2.5 text-[10px] text-slate-300">Connection issues? <ChevronDown className="h-3 w-3" /></summary><div className="px-3 pb-3 text-[9px] leading-4 text-slate-400">Check that Wi-Fi is connected, then re-enter your voucher code. For help, call {activeSite?.supportPhone || settings.supportPhonePrimary || 'the network operator'}.</div></details>
 
               {settings.showFeedbackButton && <button type="button" onClick={() => { setShowFeedbackBox((value) => !value); setFbSent(false); }} className="w-full rounded-lg px-3 py-2 text-[10px] font-semibold text-white" style={{ backgroundColor: settings.portalPrimaryColor || '#0d9488' }}>Share Feedback</button>}
-              {showFeedbackBox && <form onSubmit={(event) => { event.preventDefault(); if (!fbComment.trim()) return; onSubmitFeedback({ tenantId: tenant.id, siteId: activeSite?.id || '', customerName: fbName.trim() || 'Hotspot Guest', phone: phone.trim() || '+256 700 000 000', rating: fbRating, comment: fbComment.trim() }); setFbComment(''); setFbSent(true); }} className="space-y-2 rounded-lg border border-white/10 bg-black/20 p-3">
+              {showFeedbackBox && <form onSubmit={(event) => { event.preventDefault(); if (!fbComment.trim()) return; onSubmitFeedback({ tenantId: tenant.id, siteId: activeSite?.id || '', customerName: fbName.trim() || 'Hotspot Guest', phone: phone.trim(), rating: fbRating, comment: fbComment.trim() }); setFbComment(''); setFbSent(true); }} className="space-y-2 rounded-lg border border-white/10 bg-black/20 p-3">
                 <div className="flex items-center justify-between"><span className="text-[10px] font-semibold">Rate your Wi-Fi experience</span><div className="flex gap-0.5">{[1, 2, 3, 4, 5].map((rating) => <button key={rating} type="button" aria-label={`${rating} stars`} onClick={() => setFbRating(rating)}><Star className={`h-3.5 w-3.5 ${rating <= fbRating ? 'fill-amber-400 text-amber-400' : 'text-slate-500'}`} /></button>)}</div></div>
                 <input value={fbName} onChange={(event) => setFbName(event.target.value)} placeholder="Name (optional)" className="w-full rounded-md border border-white/10 bg-black/20 px-2.5 py-2 text-[10px] text-white" /><textarea required rows={2} value={fbComment} onChange={(event) => setFbComment(event.target.value)} placeholder="Your feedback" className="w-full rounded-md border border-white/10 bg-black/20 px-2.5 py-2 text-[10px] text-white" /><button type="submit" className="w-full rounded-md py-2 text-[10px] font-semibold text-white" style={{ backgroundColor: settings.portalPrimaryColor || '#0d9488' }}>{fbSent ? 'Thank you for your feedback' : 'Submit Feedback'}</button>
               </form>}

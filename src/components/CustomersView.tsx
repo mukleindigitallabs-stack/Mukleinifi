@@ -46,7 +46,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [showForm, setShowForm] = useState(false);
 
   const [name, setName] = useState('');
-  const [phone, setPhone] = useState('+256 7');
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [siteId, setSiteId] = useState(sites[0]?.id || '');
 
@@ -157,6 +157,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 required
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
+                placeholder="+256 772 000 000"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>

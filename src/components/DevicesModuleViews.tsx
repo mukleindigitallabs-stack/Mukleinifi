@@ -38,8 +38,8 @@ export const AccessPointsView: React.FC<AccessPointsViewProps> = ({
 
   const [name, setName] = useState('');
   const [macAddress, setMacAddress] = useState('');
-  const [ipAddress, setIpAddress] = useState('172.16.40.20');
-  const [vendorModel, setVendorModel] = useState('Ubiquiti UniFi AC Mesh');
+  const [ipAddress, setIpAddress] = useState('');
+  const [vendorModel, setVendorModel] = useState('');
   const [routerId, setRouterId] = useState(routers[0]?.id || '');
   const [siteId, setSiteId] = useState(sites[0]?.id || '');
 
@@ -125,6 +125,7 @@ export const AccessPointsView: React.FC<AccessPointsViewProps> = ({
                 type="text"
                 value={ipAddress}
                 onChange={(e) => setIpAddress(e.target.value)}
+                placeholder="172.16.40.20"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -134,6 +135,7 @@ export const AccessPointsView: React.FC<AccessPointsViewProps> = ({
                 type="text"
                 value={vendorModel}
                 onChange={(e) => setVendorModel(e.target.value)}
+                placeholder="e.g. Ubiquiti UniFi AC Mesh"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>

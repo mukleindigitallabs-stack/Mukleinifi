@@ -29,13 +29,12 @@ interface VouchersViewProps {
     routerId: string;
     count: number;
     prefix: string;
-    syncImmediately: boolean;
     agentId?: string | null;
     saleChannel?: Voucher['saleChannel'];
   }) => { batch: VoucherBatch; vouchers: Voucher[] };
   onAssignVouchersToAgent: (voucherIds: string[], agentId: string) => void;
   onUpdateVoucherStatus: (voucherId: string, nextStatus: VoucherStatus) => void;
-  onSyncRouterVouchers: (routerId: string) => Promise<{ ok: boolean; syncedCount: number }>;
+  onSyncRouterVouchers: (routerId: string) => Promise<{ ok: boolean; syncedCount: number; error?: string }>;
   onOpenHotspotSettings: () => void;
 }
 
@@ -70,7 +69,6 @@ export const VouchersView: React.FC<VouchersViewProps> = ({
   const [routerId, setRouterId] = useState(routers[0]?.id || '');
   const [count, setCount] = useState('25');
   const [prefix, setPrefix] = useState('MKD');
-  const [syncImmediately, setSyncImmediately] = useState(true);
   const [assignAgentId, setAssignAgentId] = useState(agents[0]?.id || '');
 
   const getVoucherBucket = (v: Voucher): VoucherTab => {
@@ -130,14 +128,11 @@ export const VouchersView: React.FC<VouchersViewProps> = ({
       routerId: selectedRouter,
       count: qty,
       prefix,
-      syncImmediately,
     });
     setShowGenerator(false);
     setBatchName('');
     setTab('Available');
-    setBanner(
-      `Generated ${result.vouchers.length} vouchers in "${result.batch.name}"${syncImmediately ? ' and synced to MikroTik.' : '.'}`,
-    );
+    setBanner(`Generated ${result.vouchers.length} vouchers in "${result.batch.name}".`);
   };
 
   const handleCreateSingleVoucher = () => {
@@ -153,7 +148,6 @@ export const VouchersView: React.FC<VouchersViewProps> = ({
       routerId: selectedRouter,
       count: 1,
       prefix: 'MK',
-      syncImmediately: true,
     });
     setTab('Available');
     setBanner(`Created single voucher ${res.vouchers[0]?.code} (PIN ${res.vouchers[0]?.password}).`);
@@ -210,11 +204,20 @@ export const VouchersView: React.FC<VouchersViewProps> = ({
       return;
     }
     let total = 0;
+    let lastError: string | undefined;
     for (const rId of pendingRouterIds) {
       const res = await onSyncRouterVouchers(rId);
-      total += res.syncedCount || 0;
+      if (res.ok) {
+        total += res.syncedCount || 0;
+      } else if (res.error) {
+        lastError = res.error;
+      }
     }
-    setBanner(`Synchronized ${total} pending vouchers across ${pendingRouterIds.length} router(s).`);
+    if (total > 0) {
+      setBanner(`Synchronized ${total} pending vouchers across ${pendingRouterIds.length} router(s).`);
+    } else {
+      setBanner(lastError || 'Live RouterOS voucher sync is unavailable until router API authentication is configured.');
+    }
   };
 
   return (
@@ -437,15 +440,9 @@ export const VouchersView: React.FC<VouchersViewProps> = ({
           </div>
 
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-2">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={syncImmediately}
-                onChange={(e) => setSyncImmediately(e.target.checked)}
-                className="rounded border-slate-300 text-teal-600 focus:ring-teal-600"
-              />
-              <span>Synchronize generated vouchers to MikroTik immediately</span>
-            </label>
+            <span className="text-xs text-slate-500">
+              Vouchers are saved locally and remain queued until live RouterOS API sync is configured.
+            </span>
 
             <div className="flex items-center gap-2.5">
               <button
