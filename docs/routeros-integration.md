@@ -43,7 +43,13 @@ RADIUS deployments need a matching NAS client entry and shared secret for each r
 
 ## Current application status
 
-The router screen stores the connection method and metadata and can probe TCP reachability. Its connectivity check does not yet authenticate to RouterOS, validate TLS, retrieve live system data, or provision subscribers/vouchers. Router sync remains simulator-only. The UI now recommends TLS management and states these limits so reachability is not presented as a successful integration.
+The MikroTik setup flow now creates a router-specific command that an operator can paste into the RouterOS terminal. It downloads a RouterOS script over verified HTTPS, installs a five-minute outbound heartbeat, and writes the router's link status to its tenant-scoped Firestore record. The bearer token only permits writes to that router's heartbeat record; tenant users can read the record and revoke the token from the router card.
+
+This handshake works for routers behind NAT and does not enable RouterOS management, change firewall rules, or transmit an API password. It confirms an outbound heartbeat. Direct RouterOS reads, subscriber provisioning and voucher writes still require a separately secured management path or RADIUS service. The existing TCP connectivity check still does not authenticate to RouterOS.
+
+RouterOS device mode must allow both Fetch and Scheduler. Some modes disable one of these tools; changing device mode needs physical approval on the router and cannot be bypassed by the installer.
+
+Before using the flow in production, deploy the updated root `firestore.rules` to the Firebase project and deploy the Vercel API function with the frontend. The default-deny rules will reject router heartbeats until the new router-link rules are published.
 
 ## Official MikroTik references
 
@@ -54,3 +60,7 @@ The router screen stores the connection method and metadata and can probe TCP re
 - [HotSpot captive portal](https://manual.mikrotik.com/docs/authentication-authorization-accounting/hotspot-captive-portal/)
 - [PPP AAA](https://manual.mikrotik.com/docs/authentication-authorization-accounting/ppp-aaa/)
 - [WireGuard](https://manual.mikrotik.com/docs/virtual-private-networks/wireguard/)
+- [RouterOS Fetch](https://manual.mikrotik.com/docs/cli-reference/tool/fetch/)
+- [RouterOS Scheduler](https://manual.mikrotik.com/docs/system-information-and-utilities/scheduler/)
+- [RouterOS Device Mode](https://manual.mikrotik.com/docs/system-information-and-utilities/device-mode/)
+- [Firestore REST writes and server timestamps](https://cloud.google.com/firestore/docs/reference/rest/v1/Write)

@@ -90,6 +90,7 @@ export interface MikroTikRouter {
   uptime: string;
   lastTestedAt: string;
   lastSyncedAt: string;
+  linkedAt?: string;
   syncError: string | null;
   isTestSimulator: boolean;
 }

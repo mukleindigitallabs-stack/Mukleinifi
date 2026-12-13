@@ -229,6 +229,7 @@ export async function upsertTenantScopedRecord<T extends { id: string }>(
   sub: SubcollectionName,
   record: T,
   isUpdate = false,
+  ownerUid = user.uid,
 ): Promise<void> {
   const path = `tenants/${tenantId}/${sub}/${record.id}`;
   try {
@@ -242,7 +243,7 @@ export async function upsertTenantScopedRecord<T extends { id: string }>(
       await setDoc(ref, {
         id: record.id,
         tenantId,
-        ownerUid: user.uid,
+        ownerUid,
         recordType: RECORD_TYPES[sub],
         payload: record,
         createdAt: serverTimestamp(),

@@ -94,6 +94,10 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
     switchTenant,
     registerOperatorTenant,
     registerRouter,
+    createRouterSetupLink,
+    getRouterSetupStatus,
+    revokeRouterSetupLink,
+    markRouterLinked,
     testRouterConnectivity,
     syncRouterVouchers,
     disconnectSession,
@@ -1115,6 +1119,10 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
               routerEvents={tenantEvents}
               radiusLogs={tenantRadiusLogs}
               onRegisterRouter={registerRouter}
+              onCreateRouterSetupLink={createRouterSetupLink}
+              onGetRouterSetupStatus={getRouterSetupStatus}
+              onRevokeRouterSetupLink={revokeRouterSetupLink}
+              onMarkRouterLinked={markRouterLinked}
               onAddSite={addHotspotSite}
               onTestConnectivity={testRouterConnectivity}
               onSyncVouchers={syncRouterVouchers}

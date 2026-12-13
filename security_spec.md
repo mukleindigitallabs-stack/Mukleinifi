@@ -7,6 +7,7 @@
 4. **PII Isolation**: `/users/{userId}` contains operator email and cannot be listed or read by other operators.
 5. **Path & Size Hardening**: All document IDs (`userId`, `tenantId`, `recordId`) must match `^[a-zA-Z0-9_\-]+$` with length <= 128; all string fields have explicit `.size()` bounds.
 6. **Temporal Integrity**: `createdAt` is immutable on update and validated as `request.time` on create; `updatedAt` equals `request.time` on create and update.
+7. **Router Heartbeat Exception**: Unauthenticated writes are allowed only to a tenant's `/routerLinks/{routerId}` document when the router presents the active, random token stored in the owner-only `/routerLinkTokens/{routerId}` document. Writes are restricted to the router's own ID and heartbeat fields; reads remain tenant-owner-only and listing is disabled.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)
 1. Unauthenticated read of `/tenants/ten_kampala_metro`.

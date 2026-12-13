@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 import { createDefaultTenantSettings, INITIAL_MUKLEINIFI_STORE } from '../data/seedData';
-import { auth, googleProvider } from '../firebase';
+import { auth, db, googleProvider } from '../firebase';
+import { createRouterSetupCommand as createRouterSetupCommandForUser, getRouterLinkStatus as readRouterLinkStatus, revokeRouterSetupLink as revokeRouterSetupLinkForUser } from '../services/routerLink';
 import {
   ensureUserProfile,
   fetchOperatorTenants,
@@ -1895,13 +1897,50 @@ export function useMukleinifiStore() {
   );
 
   const registerRouterWithCloud = useCallback(
-    (input: Parameters<typeof registerRouter>[0]) => {
+    async (input: Parameters<typeof registerRouter>[0]) => {
       const created = registerRouter(input);
-      void syncRecordIfSignedIn(input.tenantId, 'routers', created, false);
+      if (firebaseUser) {
+        const tenantSnapshot = await getDoc(doc(db, 'tenants', input.tenantId));
+        const tenantOwnerUid = tenantSnapshot.data()?.ownerUid;
+        if (!tenantSnapshot.exists() || typeof tenantOwnerUid !== 'string') {
+          throw new Error('The router tenant is not available in Firestore. Sync the tenant workspace and try again.');
+        }
+        await upsertTenantScopedRecord(firebaseUser, input.tenantId, 'routers', created, false, tenantOwnerUid);
+      }
       return created;
     },
-    [registerRouter, syncRecordIfSignedIn],
+    [firebaseUser, registerRouter],
   );
+
+  const createRouterSetupLink = useCallback(
+    (router: MikroTikRouter) => createRouterSetupCommandForUser(firebaseUser, router),
+    [firebaseUser],
+  );
+
+  const getRouterSetupStatus = useCallback(
+    (tenantId: string, routerId: string) => readRouterLinkStatus(firebaseUser, tenantId, routerId),
+    [firebaseUser],
+  );
+
+  const revokeRouterSetupLink = useCallback(
+    (tenantId: string, routerId: string) => revokeRouterSetupLinkForUser(firebaseUser, tenantId, routerId),
+    [firebaseUser],
+  );
+
+  const markRouterLinked = useCallback((routerId: string, linkedAt: string | null) => {
+    const target = store.routers.find((router) => router.id === routerId);
+    if (!target || (target.linkedAt || null) === linkedAt) return;
+    const updatedRouter: MikroTikRouter = { ...target };
+    if (linkedAt) updatedRouter.linkedAt = linkedAt;
+    else delete updatedRouter.linkedAt;
+    setStore((prev) => ({
+      ...prev,
+      routers: prev.routers.map((router) => router.id === routerId ? updatedRouter : router),
+    }));
+    if (firebaseUser) {
+      void upsertTenantScopedRecord(firebaseUser, target.tenantId, 'routers', updatedRouter, true).catch(() => undefined);
+    }
+  }, [firebaseUser, store.routers]);
 
   const createPackageWithCloud = useCallback(
     (input: Parameters<typeof createPackage>[0]) => {
@@ -1926,6 +1965,10 @@ export function useMukleinifiStore() {
     switchTenant,
     registerOperatorTenant: registerOperatorTenantWithCloud,
     registerRouter: registerRouterWithCloud,
+    createRouterSetupLink,
+    getRouterSetupStatus,
+    revokeRouterSetupLink,
+    markRouterLinked,
     testRouterConnectivity,
     syncRouterVouchers,
     disconnectSession,

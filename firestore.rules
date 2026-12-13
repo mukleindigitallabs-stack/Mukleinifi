@@ -41,6 +41,49 @@ service cloud.firestore {
         get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid == request.auth.uid;
     }
 
+    function routerTokenPath(tenantId, routerId) {
+      return /databases/$(database)/documents/tenants/$(tenantId)/routerLinkTokens/$(routerId);
+    }
+
+    function isRouterLinkOwner(tenantId) {
+      return isTenantOwner(tenantId) || isAdmin();
+    }
+
+    function isValidRouterToken(data, routerId) {
+      return data.keys().hasAll([
+          'routerId', 'tenantId', 'ownerUid', 'token', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'routerId', 'tenantId', 'ownerUid', 'token', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.routerId == routerId
+        && isValidId(data.tenantId)
+        && isValidId(data.ownerUid)
+        && data.token is string && data.token.matches('^[a-f0-9]{64}$')
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRouterHeartbeat(tenantId, routerId) {
+      return request.auth == null
+        && exists(routerTokenPath(tenantId, routerId))
+        && get(routerTokenPath(tenantId, routerId)).data.active == true
+        && request.resource.data.keys().hasAll([
+          'routerId', 'tenantId', 'ownerUid', 'token', 'linked', 'linkedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'routerId', 'tenantId', 'ownerUid', 'token', 'linked', 'linkedAt'
+        ])
+        && request.resource.data.routerId == routerId
+        && request.resource.data.tenantId == tenantId
+        && request.resource.data.tenantId == get(routerTokenPath(tenantId, routerId)).data.tenantId
+        && request.resource.data.ownerUid == get(routerTokenPath(tenantId, routerId)).data.ownerUid
+        && request.resource.data.token == get(routerTokenPath(tenantId, routerId)).data.token
+        && request.resource.data.linked == true
+        && request.resource.data.linkedAt == request.time;
+    }
+
     // 3. Entity Validation Helpers
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'activeTenantId', 'role', 'createdAt', 'updatedAt'])
@@ -190,6 +233,40 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedAt']);
         allow delete: if isVerifiedUser() && isValidId(tenantId) && isValidId(docId) && (isTenantOwner(tenantId) || isAdmin());
+      }
+
+      // Routers hold a scoped heartbeat token. The token can only write its
+      // own heartbeat document; it cannot read tenant or router records.
+      match /routerLinkTokens/{routerId} {
+        allow get: if isRouterLinkOwner(tenantId);
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(tenantId) && isValidId(routerId)
+          && isValidRouterToken(incoming(), routerId)
+          && (isTenantOwner(tenantId) || isAdmin())
+          && incoming().tenantId == tenantId
+          && incoming().ownerUid == get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid
+          && incoming().active == true
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(tenantId) && isValidId(routerId)
+          && isValidRouterToken(incoming(), routerId)
+          && isRouterLinkOwner(tenantId)
+          && incoming().tenantId == existing().tenantId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().routerId == existing().routerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['token', 'active', 'updatedAt']);
+        allow delete: if isRouterLinkOwner(tenantId);
+      }
+
+      match /routerLinks/{routerId} {
+        allow get: if isRouterLinkOwner(tenantId);
+        allow list: if false;
+        allow create, update: if isValidRouterHeartbeat(tenantId, routerId);
+        allow delete: if isRouterLinkOwner(tenantId);
       }
 
       match /packages/{docId} {

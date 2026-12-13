@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Activity, MapPin, PlayCircle, Plus, RefreshCw, Unplug, Wifi } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Activity, CheckCircle2, Copy, Loader2, MapPin, PlayCircle, Plus, RefreshCw, Unplug, Wifi } from 'lucide-react';
 import type {
   ActiveSession,
   HotspotSite,
@@ -30,7 +30,11 @@ interface RoutersViewProps {
     integrationMode: RouterIntegrationMode;
     nasIdentifier: string;
     isTestSimulator: boolean;
-  }) => void;
+  }) => Promise<MikroTikRouter>;
+  onCreateRouterSetupLink: (router: MikroTikRouter) => Promise<string>;
+  onGetRouterSetupStatus: (tenantId: string, routerId: string) => Promise<{ linked: boolean; linkedAt: string | null }>;
+  onRevokeRouterSetupLink: (tenantId: string, routerId: string) => Promise<void>;
+  onMarkRouterLinked: (routerId: string, linkedAt: string | null) => void;
   onAddSite: (input: {
     tenantId: string;
     name: string;
@@ -52,6 +56,10 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
   routerEvents,
   radiusLogs,
   onRegisterRouter,
+  onCreateRouterSetupLink,
+  onGetRouterSetupStatus,
+  onRevokeRouterSetupLink,
+  onMarkRouterLinked,
   onAddSite,
   onTestConnectivity,
   onSyncVouchers,
@@ -63,11 +71,19 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
   const [showSiteForm, setShowSiteForm] = useState(false);
   const [showTutorial, setShowTutorial] = useState(false);
   const [busyRouterId, setBusyRouterId] = useState<string | null>(null);
+  const [setupLink, setSetupLink] = useState<{ routerId: string; tenantId: string; routerName: string; command: string } | null>(null);
+  const [setupLinkStatus, setSetupLinkStatus] = useState<'waiting' | 'linked' | 'timed-out'>('waiting');
+  const [setupLinkLinkedAt, setSetupLinkLinkedAt] = useState<string | null>(null);
+  const [setupLinkError, setSetupLinkError] = useState<string | null>(null);
+  const [setupLinkBusyRouterId, setSetupLinkBusyRouterId] = useState<string | null>(null);
+  const [setupCommandCopied, setSetupCommandCopied] = useState(false);
+  const [registeringRouter, setRegisteringRouter] = useState(false);
+  const [setupPollAttempt, setSetupPollAttempt] = useState(0);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [name, setName] = useState('');
   const [siteId, setSiteId] = useState(sites[0]?.id || '');
-  const [host, setHost] = useState('192.168.88.10');
+  const [host, setHost] = useState('');
   const [apiPort, setApiPort] = useState('8729');
   const [apiUsername, setApiUsername] = useState('mukleinifi-api');
   const [integrationMode, setIntegrationMode] = useState<RouterIntegrationMode>('Hybrid');
@@ -84,11 +100,35 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
   const visibleRouters =
     activeTab === 'online' ? onlineRouters : activeTab === 'offline' ? offlineRouters : routers;
 
-  const handleAddRouter = (e: React.FormEvent) => {
+  const handlePrepareRouterLink = async (router: MikroTikRouter) => {
+    if (router.isTestSimulator) {
+      setFeedback({ type: 'err', text: 'A terminal setup command is only available for a physical MikroTik router.' });
+      return;
+    }
+
+    setSetupLinkBusyRouterId(router.id);
+    setSetupLinkError(null);
+    try {
+      const command = await onCreateRouterSetupLink(router);
+      setSetupLink({ routerId: router.id, tenantId: router.tenantId, routerName: router.name, command });
+      setSetupLinkStatus('waiting');
+      setSetupLinkLinkedAt(null);
+      setSetupPollAttempt((attempt) => attempt + 1);
+      setFeedback({ type: 'ok', text: `Setup command ready for ${router.name}. Paste it into the router terminal.` });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to create a secure router setup command.';
+      setSetupLinkError(message);
+      setFeedback({ type: 'err', text: message });
+    } finally {
+      setSetupLinkBusyRouterId(null);
+    }
+  };
+
+  const handleAddRouter = async (e: React.FormEvent) => {
     e.preventDefault();
     if (setupStep !== 3) return;
-    if (!name.trim() || !host.trim()) {
-      setFeedback({ type: 'err', text: 'Router name and host/IP address are required.' });
+    if (!name.trim()) {
+      setFeedback({ type: 'err', text: 'Router name is required.' });
       return;
     }
     if (sites.length === 0) {
@@ -100,24 +140,98 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
       setFeedback({ type: 'err', text: 'Enter a valid TCP port between 1 and 65535.' });
       return;
     }
-    onRegisterRouter({
-      tenantId,
-      siteId: sites.find((site) => site.id === siteId)?.id || sites[0].id,
-      name,
-      host,
-      apiPort: parsedPort,
-      apiUsername,
-      integrationMode,
-      nasIdentifier: nasIdentifier || `nas-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
-      isTestSimulator,
-    });
-    setName('');
-    setNasIdentifier('');
-    setIsTestSimulator(false);
-    setShowAddForm(false);
-    setSetupStep(1);
-    setFeedback({ type: 'ok', text: `Router "${name}" saved. Run a connectivity test to check whether its configured TCP port is reachable.` });
+    setRegisteringRouter(true);
+    const routerName = name.trim();
+    try {
+      const router = await onRegisterRouter({
+        tenantId,
+        siteId: sites.find((site) => site.id === siteId)?.id || sites[0].id,
+        name: routerName,
+        host: host.trim(),
+        apiPort: parsedPort,
+        apiUsername,
+        integrationMode,
+        nasIdentifier: nasIdentifier || `nas-${routerName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        isTestSimulator,
+      });
+      setName('');
+      setNasIdentifier('');
+      setIsTestSimulator(false);
+      setShowAddForm(false);
+      setSetupStep(1);
+      if (router.isTestSimulator) {
+        setFeedback({ type: 'ok', text: `Router simulator "${routerName}" saved.` });
+      } else {
+        await handlePrepareRouterLink(router);
+      }
+    } catch (error) {
+      setFeedback({ type: 'err', text: error instanceof Error ? error.message : 'Unable to save the router.' });
+    } finally {
+      setRegisteringRouter(false);
+    }
   };
+
+  const handleCopySetupCommand = async () => {
+    if (!setupLink) return;
+    try {
+      await navigator.clipboard.writeText(setupLink.command);
+      setSetupCommandCopied(true);
+      window.setTimeout(() => setSetupCommandCopied(false), 1800);
+    } catch {
+      setSetupLinkError('Clipboard access is unavailable. Select and copy the command from the box.');
+    }
+  };
+
+  const handleRevokeRouterLink = async (router: MikroTikRouter) => {
+    const confirmed = window.confirm(`Revoke the Mukleinifi link for ${router.name}? The router will stop checking in. Its local scheduler will need to be removed from the router terminal.`);
+    if (!confirmed) return;
+    setSetupLinkBusyRouterId(router.id);
+    try {
+      await onRevokeRouterSetupLink(router.tenantId, router.id);
+      onMarkRouterLinked(router.id, null);
+      if (setupLink?.routerId === router.id) setSetupLink(null);
+      setFeedback({ type: 'ok', text: `Link revoked for ${router.name}. Remove the Mukleinifi heartbeat scheduler and script from its RouterOS terminal.` });
+    } catch (error) {
+      setFeedback({ type: 'err', text: error instanceof Error ? error.message : `Unable to revoke the link for ${router.name}.` });
+    } finally {
+      setSetupLinkBusyRouterId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!setupLink || setupLinkStatus === 'linked' || setupLinkStatus === 'timed-out') return;
+    let active = true;
+    let timer: number | undefined;
+    let attempts = 0;
+
+    const checkRouterLink = async () => {
+      try {
+        const status = await onGetRouterSetupStatus(setupLink.tenantId, setupLink.routerId);
+        if (active && status.linked && status.linkedAt) {
+          setSetupLinkStatus('linked');
+          setSetupLinkLinkedAt(status.linkedAt);
+          onMarkRouterLinked(setupLink.routerId, status.linkedAt);
+          return;
+        }
+      } catch {
+        // Keep waiting while the router applies the pasted setup command.
+      }
+
+      attempts += 1;
+      if (!active) return;
+      if (attempts >= 36) {
+        setSetupLinkStatus('timed-out');
+        return;
+      }
+      timer = window.setTimeout(() => void checkRouterLink(), 5000);
+    };
+
+    void checkRouterLink();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [onGetRouterSetupStatus, onMarkRouterLinked, setupLink?.tenantId, setupLink?.routerId, setupLinkStatus, setupPollAttempt]);
 
   const handleCreateSite = (e: React.FormEvent) => {
     e.preventDefault();
@@ -136,6 +250,10 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
   };
 
   const handleTest = async (router: MikroTikRouter, forceOnline = false) => {
+    if (!router.host.trim()) {
+      setFeedback({ type: 'err', text: 'Add a management IP or VPN address before testing RouterOS API reachability.' });
+      return;
+    }
     setBusyRouterId(router.id);
     setFeedback(null);
     const res = await onTestConnectivity(router.id, forceOnline);
@@ -175,7 +293,7 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">MikroTik</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Register routers and check network reachability. Live RouterOS authentication and voucher provisioning require an API integration.
+            Pair routers with one terminal command using outbound HTTPS. Live RouterOS management and voucher provisioning require a separate API or RADIUS connection.
           </p>
         </div>
 
@@ -223,9 +341,9 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
             </button>
           </div>
           <ol className="list-decimal pl-5 space-y-1.5 text-xs text-slate-600">
-            <li>Enable API-SSL on TCP <span className="font-mono">8729</span> and assign a trusted TLS certificate. Keep the plain API service on port <span className="font-mono">8728</span> disabled.</li>
-            <li>Create a dedicated least-privilege account, restrict management access to the VPN or trusted source addresses, and keep RouterOS updated. This setup currently checks port reachability only; it does not authenticate that account.</li>
-            <li>Enter a private address reachable through your VPN. If using a public address, restrict its management port to trusted source addresses before saving and testing.</li>
+            <li>Use <strong>Setup Router</strong> and paste its generated command into the RouterOS terminal. The command installs a verified HTTPS heartbeat, so the router can pair from behind NAT without exposing a management port.</li>
+            <li>For direct RouterOS management later, enable API-SSL on TCP <span className="font-mono">8729</span> with a trusted TLS certificate, create a least-privilege account, and keep API/REST access behind a VPN or source allowlist.</li>
+            <li>The terminal link confirms the router can check in to Mukleinifi. It does not authenticate to RouterOS or provision subscribers and vouchers.</li>
           </ol>
         </div>
       )}
@@ -300,12 +418,12 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900">Setup Router: {name.trim() || 'New router'}</h2>
-              <p className="text-xs text-slate-500">Follow these steps to register the router and check its management connection.</p>
+              <p className="text-xs text-slate-500">Register the router and generate a one-command outbound link for its RouterOS terminal.</p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 pb-4 text-[11px]">
-            {(['Secure Remote Access', 'Configuration Method', 'Service Setup'] as const).map((label, index) => {
+            {(['Router Network', 'Configuration Method', 'Service Setup'] as const).map((label, index) => {
               const number = (index + 1) as 1 | 2 | 3;
               const active = setupStep === number;
               const complete = setupStep > number;
@@ -329,21 +447,21 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
           {setupStep === 1 && (
             <section className="space-y-4" aria-labelledby="router-access-heading">
               <div>
-                <h3 id="router-access-heading" className="text-sm font-semibold text-slate-900">1. Secure Remote Access</h3>
-                <p className="mt-1 text-xs leading-5 text-slate-500">Mukleinifi must be able to reach the router management address. If the router is behind NAT, first connect your deployment to the router network through a VPN such as WireGuard.</p>
+                <h3 id="router-access-heading" className="text-sm font-semibold text-slate-900">1. Router Network</h3>
+                <p className="mt-1 text-xs leading-5 text-slate-500">The setup command links from the router over outbound HTTPS, so a private router behind NAT can check in without exposing its management service.</p>
               </div>
               <div className="grid gap-4 sm:grid-cols-[1fr_180px]">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Router Management IP / VPN Address</label>
-                  <input type="text" required value={host} onChange={(e) => setHost(e.target.value)} placeholder="e.g. 10.20.0.2" className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none" />
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Management IP / VPN Address <span className="font-normal text-slate-400">(optional)</span></label>
+                  <input type="text" value={host} onChange={(e) => setHost(e.target.value)} placeholder="Only needed for direct API tests" className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none" />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Secure RouterOS API Port</label>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">RouterOS API-SSL Port <span className="font-normal text-slate-400">(future API access)</span></label>
                   <input type="number" min="1" max="65535" required value={apiPort} onChange={(e) => setApiPort(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none" />
                 </div>
               </div>
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900">
-                Use API-SSL on TCP 8729 with a trusted router certificate, or HTTPS REST on the router’s www-ssl port (usually 443). Do not enable plain API (8728) or HTTP (80). Keep management access behind WireGuard or a network allowlist. This step does not install or configure a VPN.
+                Pairing uses verified HTTPS on TCP 443 and does not open RouterOS API ports. RouterOS device mode must allow Fetch and Scheduler for recurring check-ins; if either is blocked, MikroTik requires physical confirmation to enable it. For future live management, use API-SSL on 8729 or HTTPS REST through www-ssl with a trusted certificate; keep it behind a VPN or allowlist and leave plain API/HTTP disabled.
               </div>
               <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-slate-200 p-3 text-xs text-slate-700">
                 <input type="checkbox" checked={isTestSimulator} onChange={(e) => setIsTestSimulator(e.target.checked)} className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-600" />
@@ -370,7 +488,7 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                   </label>
                 ))}
               </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">The selected method is saved with the router. The current connection check only verifies TCP reachability; it does not authenticate to RouterOS or configure RADIUS. Configure a restricted management user and a trusted TLS certificate before enabling live operations.</div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">The selected method is saved with the router. The terminal heartbeat confirms outbound pairing; the API connectivity check verifies TCP reachability only and does not authenticate to RouterOS or configure RADIUS. Configure a restricted management user and trusted TLS certificate before enabling live operations.</div>
             </section>
           )}
 
@@ -378,7 +496,7 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
             <section className="space-y-4" aria-labelledby="router-service-heading">
               <div>
                 <h3 id="router-service-heading" className="text-sm font-semibold text-slate-900">3. Service Setup</h3>
-                <p className="mt-1 text-xs leading-5 text-slate-500">Add this router to a hotspot site. You can run the connection check after saving.</p>
+                <p className="mt-1 text-xs leading-5 text-slate-500">Save the router to generate a secure setup command for its terminal.</p>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
@@ -396,14 +514,14 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                   <input type="text" value={nasIdentifier} onChange={(e) => setNasIdentifier(e.target.value)} placeholder="nas-kla-bugolobi-01" className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none" />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">API Username (setup reference)</label>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">RouterOS API Username <span className="font-normal text-slate-400">(future management)</span></label>
                   <input type="text" value={apiUsername} onChange={(e) => setApiUsername(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none" />
                 </div>
               </div>
               {sites.length === 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">Create a hotspot site with Add New Site before saving this router.</div>}
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
                 <div className="font-semibold text-slate-800">Connection summary</div>
-                <div className="mt-2 font-mono">{host}:{apiPort}</div>
+                <div className="mt-2 font-mono">{host ? `${host}:${apiPort}` : 'Management endpoint not configured'}</div>
                 <div className="mt-1">{integrationMode} · {sites.find((site) => site.id === siteId)?.name || sites[0]?.name || 'No site selected'}</div>
               </div>
             </section>
@@ -415,8 +533,8 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
               <button type="button" onClick={() => {
                 if (setupStep === 1) {
                   const port = Number(apiPort);
-                  if (!host.trim() || !Number.isInteger(port) || port < 1 || port > 65535) {
-                    setFeedback({ type: 'err', text: 'Enter a router address and a valid TCP port from 1 to 65535.' });
+                  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+                    setFeedback({ type: 'err', text: 'Enter a valid RouterOS API port from 1 to 65535.' });
                     return;
                   }
                 }
@@ -424,10 +542,52 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                 setSetupStep((setupStep + 1) as 2 | 3);
               }} className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800">Continue</button>
             ) : (
-              <button type="submit" disabled={sites.length === 0} className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50">Save Router</button>
+              <button type="submit" disabled={sites.length === 0 || registeringRouter} className="rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50">{registeringRouter ? 'Saving router…' : 'Save Router'}</button>
             )}
           </div>
         </form>
+      )}
+
+      {setupLink && (
+        <section className="rounded-xl border border-teal-200 bg-white p-5 shadow-sm" aria-labelledby="router-terminal-link-heading">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <div className="flex items-center gap-2">
+                {setupLinkStatus === 'linked' ? <CheckCircle2 className="h-4 w-4 text-emerald-600" /> : <Loader2 className="h-4 w-4 animate-spin text-teal-700" />}
+                <h2 id="router-terminal-link-heading" className="text-sm font-semibold text-slate-900">Link {setupLink.routerName} from its RouterOS terminal</h2>
+              </div>
+              <p className="mt-1 text-xs leading-5 text-slate-600">Copy this single command, paste it into the router terminal as a RouterOS administrator, and press Enter. The installer adds an outbound HTTPS heartbeat without opening a router management port.</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button type="button" onClick={() => { const router = routers.find((item) => item.id === setupLink.routerId); if (router) void handleRevokeRouterLink(router); }} className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50">Revoke Link</button>
+              <button type="button" onClick={() => setSetupLink(null)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50">Close</button>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+            <textarea readOnly rows={3} value={setupLink.command} onFocus={(event) => event.currentTarget.select()} aria-label="MikroTik RouterOS terminal command" className="min-w-0 flex-1 resize-y rounded-lg border border-slate-300 bg-slate-50 p-3 font-mono text-[11px] leading-5 text-slate-800" />
+            <button type="button" onClick={() => void handleCopySetupCommand()} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800">
+              {setupCommandCopied ? <CheckCircle2 className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+              {setupCommandCopied ? 'Copied' : 'Copy terminal command'}
+            </button>
+          </div>
+
+          {setupLinkStatus === 'linked' ? (
+            <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+              Router heartbeat received{setupLinkLinkedAt ? ` ${formatRelativeTime(setupLinkLinkedAt)}` : ''}. Mukleinifi will keep receiving an outbound check-in every five minutes.
+            </p>
+          ) : setupLinkStatus === 'timed-out' ? (
+            <div className="mt-3 flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+              <span>No check-in yet. Confirm the router can reach the internet over HTTPS, then check again.</span>
+              <button type="button" onClick={() => { setSetupLinkStatus('waiting'); setSetupPollAttempt((attempt) => attempt + 1); }} className="font-semibold underline">Check again</button>
+            </div>
+          ) : (
+            <p className="mt-3 text-xs text-slate-500">Waiting for the router’s first check-in. Keep this page open while you paste the command.</p>
+          )}
+
+          {setupLinkError && <p className="mt-2 text-xs text-red-700">{setupLinkError}</p>}
+          <p className="mt-3 text-[11px] leading-5 text-slate-500">This pairs the router and confirms its heartbeat. The router-only token can write this router’s heartbeat record and can be revoked here. RouterOS API management and subscriber provisioning still require a separate secure API or RADIUS connection.</p>
+        </section>
       )}
 
       <SegmentedTabs
@@ -452,6 +612,11 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
             ).length;
             const routerSessions = sessions.filter((s) => s.routerId === router.id).length;
             const isBusy = busyRouterId === router.id;
+            const apiStatusLabel = router.status === 'Online' && !router.isTestSimulator
+              ? 'Port Reachable'
+              : router.linkedAt
+                ? !router.host ? 'API Not Configured' : router.lastTestedAt ? 'API Unreachable' : 'API Not Tested'
+                : router.status;
 
             return (
               <div key={router.id} className="rounded-xl border border-slate-200 bg-white p-6 flex flex-col justify-between gap-5">
@@ -466,11 +631,12 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                     <div className="flex shrink-0 items-center gap-2">
                       <span
                         className={`text-xs font-semibold ${
-                          router.status === 'Online' ? 'text-emerald-700' : 'text-red-600'
+                          router.status === 'Online' ? 'text-emerald-700' : router.linkedAt ? 'text-slate-500' : 'text-red-600'
                         }`}
                       >
-                        {router.status === 'Online' && !router.isTestSimulator ? 'Port Reachable' : router.status}
+                        {apiStatusLabel}
                       </span>
+                      {router.linkedAt && <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-800">Paired</span>}
                       {router.isTestSimulator && <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">Simulator</span>}
                     </div>
                   </div>
@@ -479,7 +645,7 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                     <div>
                       <span className="text-slate-500">Endpoint</span>
                       <div className="mt-0.5 font-mono font-medium text-slate-900">
-                        {router.host}:{router.apiPort}
+                        {router.host ? `${router.host}:${router.apiPort}` : 'Not configured'}
                       </div>
                     </div>
                     <div>
@@ -518,9 +684,11 @@ export const RoutersView: React.FC<RoutersViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {!router.isTestSimulator && <button type="button" disabled={setupLinkBusyRouterId === router.id} onClick={() => void handlePrepareRouterLink(router)} className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-50 whitespace-nowrap"><Copy className="h-3.5 w-3.5" /><span>{setupLinkBusyRouterId === router.id ? 'Preparing…' : 'Get Setup Command'}</span></button>}
+                  {router.linkedAt && <button type="button" disabled={setupLinkBusyRouterId === router.id} onClick={() => void handleRevokeRouterLink(router)} className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 whitespace-nowrap"><Unplug className="h-3.5 w-3.5" /><span>Revoke Link</span></button>}
                   <button
                     type="button"
-                    disabled={isBusy}
+                    disabled={isBusy || !router.host.trim()}
                     onClick={() => handleTest(router, router.status === 'Offline')}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
                   >

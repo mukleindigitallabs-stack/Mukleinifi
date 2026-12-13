@@ -1,9 +1,16 @@
-import { BadRequestException, Body, Controller, Inject, Param, Post } from '@nestjs/common';
-import { RoutersService, type RouterTestDto } from './routers.service.ts';
+import { BadRequestException, Body, Controller, Get, Header, Inject, Param, Post, Query } from '@nestjs/common';
+import { RoutersService, type RouterBootstrapDto, type RouterTestDto } from './routers.service.ts';
 
 @Controller('v1/routers')
 export class RoutersController {
   constructor(@Inject(RoutersService) private readonly routersService: RoutersService) {}
+
+  @Get('bootstrap.rsc')
+  @Header('Content-Type', 'text/plain; charset=utf-8')
+  @Header('Cache-Control', 'no-store, max-age=0')
+  bootstrapRouter(@Query() query: RouterBootstrapDto): string {
+    return this.routersService.createBootstrapScript(query);
+  }
 
   @Post(':id/test')
   async testConnectivity(@Param('id') id: string, @Body() body: RouterTestDto) {
