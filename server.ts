@@ -24,7 +24,14 @@ function isBackendApiPath(reqPath: string): boolean {
 
 async function bootstrap() {
   const expressApp = express();
-  expressApp.use(express.json({ limit: '1mb' }));
+  expressApp.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    }),
+  );
 
   // Mount Vite / static frontend middleware BEFORE nestApp.init()
   // so NestJS's internal 404 handler never intercepts frontend routes like GET /

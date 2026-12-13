@@ -6,6 +6,7 @@ import { auth, db, googleProvider } from '../firebase';
 import { createRouterSetupCommand as createRouterSetupCommandForUser, getRouterLinkStatus as readRouterLinkStatus, revokeRouterSetupLink as revokeRouterSetupLinkForUser } from '../services/routerLink';
 import {
   ensureUserProfile,
+  extractPayoutSettingsRecord,
   fetchOperatorTenants,
   loadTenantWorkspaceFromCloud,
   saveTenantToCloud,
@@ -212,8 +213,30 @@ export function useMukleinifiStore() {
             firebaseUser.uid,
           );
           if (cancelled) return;
-          setStore((prev) =>
-            mergeWithDefaults({
+          setStore((prev) => {
+            const baseSettings =
+              prev.tenantSettings[primaryTenant.id] || createDefaultTenantSettings(primaryTenant);
+            const cloudPayout = cloudWorkspace.payoutSettings;
+            const mergedTenantSettings = cloudPayout
+              ? {
+                  ...baseSettings,
+                  primaryWithdrawalPhone: cloudPayout.primaryWithdrawalPhone || baseSettings.primaryWithdrawalPhone,
+                  primaryWithdrawalName: cloudPayout.primaryWithdrawalName ?? baseSettings.primaryWithdrawalName,
+                  backupWithdrawalPhone: cloudPayout.backupWithdrawalPhone ?? baseSettings.backupWithdrawalPhone,
+                  backupWithdrawalName: cloudPayout.backupWithdrawalName ?? baseSettings.backupWithdrawalName,
+                  bankAccountConfigured: cloudPayout.bankAccountConfigured,
+                  bankAccountLabel: cloudPayout.bankAccountLabel || baseSettings.bankAccountLabel,
+                  bankName: cloudPayout.bankName ?? baseSettings.bankName,
+                  bankAccountNumber: cloudPayout.bankAccountNumber ?? baseSettings.bankAccountNumber,
+                  bankAccountName: cloudPayout.bankAccountName ?? baseSettings.bankAccountName,
+                  extendGatewayFeeToCustomers: cloudPayout.extendGatewayFeeToCustomers,
+                  allowOnlinePurchases: cloudPayout.allowOnlinePurchases,
+                  mobileMoneyVoucherLength: cloudPayout.mobileMoneyVoucherLength || baseSettings.mobileMoneyVoucherLength,
+                  portalDomainSlug: cloudPayout.portalDomainSlug || baseSettings.portalDomainSlug,
+                }
+              : baseSettings;
+
+            return mergeWithDefaults({
               ...prev,
               tenants: cloudTenants,
               sites: cloudWorkspace.sites || [],
@@ -224,12 +247,17 @@ export function useMukleinifiStore() {
               customers: cloudWorkspace.customers || [],
               sessions: cloudWorkspace.sessions || [],
               payments: cloudWorkspace.payments || [],
+              withdrawals: cloudWorkspace.withdrawals || [],
               routerEvents: cloudWorkspace.routerEvents || [],
               radiusLogs: cloudWorkspace.radiusLogs || [],
               staff: cloudWorkspace.staff || [],
               auditLogs: cloudWorkspace.auditLogs || [],
-            }),
-          );
+              tenantSettings: {
+                ...prev.tenantSettings,
+                [primaryTenant.id]: mergedTenantSettings,
+              },
+            });
+          });
           setCurrentUser({
             id: firebaseUser.uid,
             name: firebaseUser.displayName || primaryTenant.ownerName,
@@ -307,7 +335,7 @@ export function useMukleinifiStore() {
     });
   }, []);
 
-  const registerOperatorTenant = useCallback(
+  const registerOperatorTenantWithObjects = useCallback(
     (input: {
       businessName: string;
       ownerName: string;
@@ -332,7 +360,7 @@ export function useMukleinifiStore() {
       const newTenant: Tenant = {
         id: tenantId,
         name: input.businessName.trim(),
-        slug: input.businessName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        slug: input.businessName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || tenantId,
         ownerName: input.ownerName.trim(),
         email: input.email.trim(),
         phone: input.phone.trim(),
@@ -385,6 +413,8 @@ export function useMukleinifiStore() {
         visibility: 'Active',
       };
 
+      const defaultSettings = createDefaultTenantSettings(newTenant);
+
       setStore((prev) => ({
         ...prev,
         tenants: [newTenant, ...prev.tenants],
@@ -393,22 +423,22 @@ export function useMukleinifiStore() {
         packages: [starterPkg, ...prev.packages],
         tenantSettings: {
           ...prev.tenantSettings,
-          [tenantId]: createDefaultTenantSettings(newTenant),
+          [tenantId]: defaultSettings,
         },
         auditLogs: appendAudit(prev, input.ownerName, 'Registered new operator tenant', input.businessName, tenantId),
       }));
 
       setCurrentUser({
-        id: staffId,
+        id: firebaseUser?.uid || staffId,
         name: input.ownerName.trim(),
         email: input.email.trim(),
         role: 'Owner',
         tenantId,
       });
 
-      return newTenant;
+      return { newTenant, newSite, newStaff, starterPkg, defaultSettings };
     },
-    [appendAudit],
+    [appendAudit, firebaseUser?.uid],
   );
 
   const registerRouter = useCallback(
@@ -861,8 +891,15 @@ export function useMukleinifiStore() {
       const nowIso = new Date().toISOString();
       let reference = `CASH-${Math.floor(100000 + Math.random() * 900000)}`;
       let paymentStatus: PaymentRecord['status'] = 'Confirmed';
+      let provider: string | null = input.method === 'Manual Cash' ? 'manual' : null;
+      let externalTransactionId: string | null = null;
+      let statusMessage: string | null = null;
+      let gatewayConfigured = false;
+      let paymentLink: string | undefined;
+      let resolvedMethod: PaymentMethod = input.method;
 
       if (input.method !== 'Manual Cash') {
+        const idempotencyKey = `pay_${input.tenantId}_${pkg.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const resp = await fetch('/v1/payments/initiate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -871,14 +908,25 @@ export function useMukleinifiStore() {
             phone: input.phone,
             amountUgx: pkg.priceUgx,
             packageId: pkg.id,
+            tenantId: input.tenantId,
+            customerName: input.customerName,
+            idempotencyKey,
           }),
         });
         const resData = await resp.json().catch(() => ({}));
         if (!resp.ok || resData.ok !== true) {
-          throw new Error(resData.message || 'Unable to initiate mobile-money verification.');
+          throw new Error(resData.message || 'Unable to initiate mobile-money payment.');
         }
         if (resData.reference) reference = resData.reference;
+        if (resData.method === 'MTN Mobile Money' || resData.method === 'Airtel Money') {
+          resolvedMethod = resData.method;
+        }
         paymentStatus = resData.status === 'Confirmed' ? 'Confirmed' : 'Pending';
+        provider = resData.provider || null;
+        externalTransactionId = resData.externalId || null;
+        statusMessage = resData.message || null;
+        gatewayConfigured = Boolean(resData.configured);
+        paymentLink = typeof resData.paymentLink === 'string' ? resData.paymentLink : undefined;
       }
 
       const existingCodes = new Set(store.vouchers.map((v) => v.code));
@@ -925,7 +973,7 @@ export function useMukleinifiStore() {
         paymentNumber: `PAY-${Math.random().toString(16).slice(2, 14).toUpperCase()}`,
         userCode: existingCustomer?.usernameCode || 'GUEST',
         reference,
-        method: input.method,
+        method: resolvedMethod,
         amountUgx: pkg.priceUgx,
         phone: input.phone.trim(),
         customerName: input.customerName.trim() || existingCustomer?.name || 'Hotspot Customer',
@@ -937,47 +985,60 @@ export function useMukleinifiStore() {
         paymentType: 'Voucher',
         checked: paymentStatus === 'Confirmed',
         status: paymentStatus,
-        recordedBy: input.method === 'Manual Cash' ? currentUser.name : 'Pending mobile-money verification',
+        provider,
+        externalTransactionId,
+        statusMessage,
+        recordedBy:
+          input.method === 'Manual Cash'
+            ? currentUser.name || 'Cashier'
+            : gatewayConfigured
+            ? `Gateway (${provider})`
+            : 'Pending mobile-money verification',
         createdAt: nowIso,
         verifiedAt: paymentStatus === 'Confirmed' ? nowIso : null,
       };
 
+      const nextCustomerRecord: Customer | null =
+        paymentStatus !== 'Confirmed'
+          ? null
+          : existingCustomer
+          ? {
+              ...existingCustomer,
+              status: 'Active',
+              totalSpentUgx: existingCustomer.totalSpentUgx + pkg.priceUgx,
+              vouchersCount: existingCustomer.vouchersCount + 1,
+              loyaltyPoints: (existingCustomer.loyaltyPoints || 0) + earnedPoints,
+              lastSeenAt: nowIso,
+            }
+          : {
+              id: `cus_${Date.now().toString(36)}`,
+              tenantId: input.tenantId,
+              usernameCode: `MK${String(store.customers.length + 1).padStart(3, '0')}`,
+              name: input.customerName.trim() || 'Hotspot Customer',
+              phone: input.phone.trim(),
+              email: '',
+              siteId: input.siteId,
+              status: 'Active',
+              macAddresses: [],
+              totalSpentUgx: pkg.priceUgx,
+              totalDataMb: 0,
+              vouchersCount: 1,
+              loyaltyPoints: earnedPoints,
+              createdAt: nowIso,
+              lastSeenAt: nowIso,
+            };
+
+      const updatedExistingVoucher =
+        paymentStatus === 'Confirmed' && !createdVoucher && voucherCode
+          ? store.vouchers.find((v) => v.code === voucherCode && v.tenantId === input.tenantId)
+          : undefined;
+
       setStore((prev) => {
-        const updatedCustomers = paymentStatus !== 'Confirmed'
+        const updatedCustomers = !nextCustomerRecord
           ? prev.customers
           : existingCustomer
-          ? prev.customers.map((c) =>
-              c.id === existingCustomer.id
-                ? {
-                    ...c,
-                    status: 'Active' as const,
-                    totalSpentUgx: c.totalSpentUgx + pkg.priceUgx,
-                    vouchersCount: c.vouchersCount + 1,
-                    loyaltyPoints: (c.loyaltyPoints || 0) + earnedPoints,
-                    lastSeenAt: nowIso,
-                  }
-                : c,
-            )
-          : [
-              {
-                id: `cus_${Date.now().toString(36)}`,
-                tenantId: input.tenantId,
-                usernameCode: `MK${String(prev.customers.length + 1).padStart(3, '0')}`,
-                name: input.customerName.trim() || 'Hotspot Customer',
-                phone: input.phone.trim(),
-                email: '',
-                siteId: input.siteId,
-                status: 'Active' as const,
-                macAddresses: [],
-                totalSpentUgx: pkg.priceUgx,
-                totalDataMb: 0,
-                vouchersCount: 1,
-                loyaltyPoints: earnedPoints,
-                createdAt: nowIso,
-                lastSeenAt: nowIso,
-              },
-              ...prev.customers,
-            ];
+          ? prev.customers.map((c) => (c.id === existingCustomer.id ? nextCustomerRecord : c))
+          : [nextCustomerRecord, ...prev.customers];
 
         const updatedVouchers = paymentStatus !== 'Confirmed'
           ? prev.vouchers
@@ -996,23 +1057,59 @@ export function useMukleinifiStore() {
           customers: updatedCustomers,
           auditLogs: appendAudit(
             prev,
-            currentUser.name,
-            paymentStatus === 'Confirmed' ? `Confirmed ${input.method} payment` : `Started ${input.method} payment verification`,
+            currentUser.name || 'Customer',
+            paymentStatus === 'Confirmed' ? `Confirmed ${input.method} payment` : `Initiated ${input.method} payment`,
             `${reference} · UGX ${pkg.priceUgx.toLocaleString()}${voucherCode ? ` · ${voucherCode}` : ''}`,
             input.tenantId,
           ),
         };
       });
 
-      return { payment, voucher: createdVoucher, voucherCode: voucherCode || null };
+      const activeUser = firebaseUser || auth.currentUser;
+      if (activeUser) {
+        void upsertTenantScopedRecord(activeUser, input.tenantId, 'payments', payment, false).catch(() => undefined);
+        if (createdVoucher) {
+          void upsertTenantScopedRecord(activeUser, input.tenantId, 'vouchers', createdVoucher, false).catch(() => undefined);
+        } else if (updatedExistingVoucher) {
+          void upsertTenantScopedRecord(
+            activeUser,
+            input.tenantId,
+            'vouchers',
+            { ...updatedExistingVoucher, paymentId, customerPhone: input.phone.trim(), saleChannel },
+            true,
+          ).catch(() => undefined);
+        }
+        if (nextCustomerRecord) {
+          void upsertTenantScopedRecord(
+            activeUser,
+            input.tenantId,
+            'customers',
+            nextCustomerRecord,
+            Boolean(existingCustomer),
+          ).catch(() => undefined);
+        }
+      }
+
+      return {
+        payment,
+        voucher: createdVoucher,
+        voucherCode: voucherCode || null,
+        gatewayConfigured,
+        paymentLink,
+        message: statusMessage,
+      };
     },
-    [appendAudit, currentUser.name, store.customers, store.packages, store.vouchers],
+    [appendAudit, currentUser.name, firebaseUser, store.customers, store.packages, store.vouchers],
   );
 
   const verifyPendingPayment = useCallback(
-    (paymentId: string) => {
+    (
+      paymentId: string,
+      opts?: { viaGateway?: boolean; provider?: string | null; externalTransactionId?: string | null; statusMessage?: string | null },
+    ): string | null => {
       const target = store.payments.find((p) => p.id === paymentId);
-      if (!target || target.status === 'Confirmed') return;
+      if (!target) return null;
+      if (target.status === 'Confirmed') return target.voucherCode;
       const nowIso = new Date().toISOString();
       const pkg = store.packages.find((item) => item.id === target.packageId);
       const existingCodes = new Set(store.vouchers.map((v) => v.code));
@@ -1022,13 +1119,12 @@ export function useMukleinifiStore() {
       const site = store.sites.find((s) => s.id === (linkedVoucher?.siteId || target.siteId))
         || store.sites.find((s) => s.tenantId === target.tenantId);
       const router = store.routers.find((r) => r.id === (linkedVoucher?.routerId || target.routerId))
-        || store.routers.find((r) => r.tenantId === target.tenantId);
+        || store.routers.find((s) => s.tenantId === target.tenantId);
 
       let voucherCode = linkedVoucher?.code || '';
       let newVoucher: Voucher | null = null;
 
       if (!voucherCode) {
-        if (!site || !router) return;
         voucherCode = generateRandomCode('MKM', existingCodes);
         newVoucher = {
           id: `vch_${Date.now().toString(36)}`,
@@ -1037,8 +1133,8 @@ export function useMukleinifiStore() {
           code: voucherCode,
           password: generatePin(4),
           packageId: target.packageId,
-          siteId: site.id,
-          routerId: router.id,
+          siteId: site?.id || target.siteId || '',
+          routerId: router?.id || target.routerId || '',
           status: 'Unused',
           saleChannel: 'Online Sales',
           syncedToMikrotik: false,
@@ -1063,80 +1159,162 @@ export function useMukleinifiStore() {
       const customerCode = existingCustomer?.usernameCode
         || (pkg ? `MK${String(store.customers.length + 1).padStart(3, '0')}` : undefined);
 
+      const updatedPayment: PaymentRecord = {
+        ...target,
+        status: 'Confirmed',
+        checked: true,
+        verifiedAt: nowIso,
+        recordedBy: opts?.viaGateway ? `Gateway (${opts.provider || target.provider || 'MoMo'})` : currentUser.name || 'Operator',
+        provider: opts?.provider !== undefined ? opts.provider : target.provider,
+        externalTransactionId:
+          opts?.externalTransactionId !== undefined ? opts.externalTransactionId : target.externalTransactionId,
+        statusMessage: opts?.statusMessage !== undefined ? opts.statusMessage : target.statusMessage,
+        voucherCode,
+        customerId: existingCustomer?.id || newCustomerId || target.customerId,
+        userCode: customerCode || target.userCode,
+      };
+
+      const nextCustomerRecord: Customer | null =
+        existingCustomer && pkg
+          ? {
+              ...existingCustomer,
+              status: 'Active',
+              totalSpentUgx: existingCustomer.totalSpentUgx + target.amountUgx,
+              vouchersCount: existingCustomer.vouchersCount + 1,
+              loyaltyPoints: (existingCustomer.loyaltyPoints || 0) + earnedPoints,
+              lastSeenAt: nowIso,
+            }
+          : !existingCustomer && pkg
+          ? {
+              id: newCustomerId || `cus_${Date.now().toString(36)}`,
+              tenantId: target.tenantId,
+              usernameCode: customerCode || `MK${String(store.customers.length + 1).padStart(3, '0')}`,
+              name: target.customerName || 'Hotspot Customer',
+              phone: target.phone,
+              email: '',
+              siteId: site?.id || target.siteId || '',
+              status: 'Active',
+              macAddresses: [],
+              totalSpentUgx: target.amountUgx,
+              totalDataMb: 0,
+              vouchersCount: 1,
+              loyaltyPoints: earnedPoints,
+              createdAt: nowIso,
+              lastSeenAt: nowIso,
+            }
+          : null;
+
       setStore((prev) => ({
         ...prev,
-        payments: prev.payments.map((p) =>
-          p.id === paymentId
-            ? {
-                ...p,
-                status: 'Confirmed',
-                checked: true,
-                verifiedAt: nowIso,
-                recordedBy: currentUser.name,
-                voucherCode,
-                customerId: existingCustomer?.id || newCustomerId || p.customerId,
-                userCode: customerCode || p.userCode,
-              }
-            : p,
-        ),
+        payments: prev.payments.map((p) => (p.id === paymentId ? updatedPayment : p)),
         vouchers: newVoucher
           ? [newVoucher, ...prev.vouchers]
           : prev.vouchers.map((voucher) => voucher.id === linkedVoucher?.id
             ? { ...voucher, paymentId: target.id, customerPhone: target.phone, saleChannel: 'Online Sales' }
             : voucher),
-        customers: existingCustomer && pkg
-          ? prev.customers.map((customer) => customer.id === existingCustomer.id
-            ? {
-                ...customer,
-                status: 'Active',
-                totalSpentUgx: customer.totalSpentUgx + target.amountUgx,
-                vouchersCount: customer.vouchersCount + 1,
-                loyaltyPoints: (customer.loyaltyPoints || 0) + earnedPoints,
-                lastSeenAt: nowIso,
-              }
-            : customer)
-          : !existingCustomer && pkg
-            ? [{
-                id: newCustomerId || `cus_${Date.now().toString(36)}`,
-                tenantId: target.tenantId,
-                usernameCode: customerCode || `MK${String(prev.customers.length + 1).padStart(3, '0')}`,
-                name: target.customerName || 'Hotspot Customer',
-                phone: target.phone,
-                email: '',
-                siteId: site?.id || '',
-                status: 'Active' as const,
-                macAddresses: [],
-                totalSpentUgx: target.amountUgx,
-                totalDataMb: 0,
-                vouchersCount: 1,
-                loyaltyPoints: earnedPoints,
-                createdAt: nowIso,
-                lastSeenAt: nowIso,
-              }, ...prev.customers]
-            : prev.customers,
+        customers: !nextCustomerRecord
+          ? prev.customers
+          : existingCustomer
+          ? prev.customers.map((customer) => (customer.id === existingCustomer.id ? nextCustomerRecord : customer))
+          : [nextCustomerRecord, ...prev.customers],
         auditLogs: appendAudit(
           prev,
-          currentUser.name,
-          'Verified pending payment and issued access',
+          updatedPayment.recordedBy,
+          opts?.viaGateway ? 'Gateway confirmed Mobile Money voucher purchase' : 'Verified pending payment and issued access',
           `${target.reference} · ${voucherCode}`,
           target.tenantId,
         ),
       }));
+
+      const activeUser = firebaseUser || auth.currentUser;
+      if (activeUser) {
+        void upsertTenantScopedRecord(activeUser, target.tenantId, 'payments', updatedPayment, true).catch(() => undefined);
+        if (newVoucher) {
+          void upsertTenantScopedRecord(activeUser, target.tenantId, 'vouchers', newVoucher, false).catch(() => undefined);
+        } else if (linkedVoucher) {
+          void upsertTenantScopedRecord(
+            activeUser,
+            target.tenantId,
+            'vouchers',
+            { ...linkedVoucher, paymentId: target.id, customerPhone: target.phone, saleChannel: 'Online Sales' },
+            true,
+          ).catch(() => undefined);
+        }
+        if (nextCustomerRecord) {
+          void upsertTenantScopedRecord(
+            activeUser,
+            target.tenantId,
+            'customers',
+            nextCustomerRecord,
+            Boolean(existingCustomer),
+          ).catch(() => undefined);
+        }
+      }
+
+      return voucherCode;
     },
-    [appendAudit, currentUser.name, store.customers, store.packages, store.payments, store.routers, store.sites, store.vouchers],
+    [appendAudit, currentUser.name, firebaseUser, store.customers, store.packages, store.payments, store.routers, store.sites, store.vouchers],
   );
 
-  const failPendingPayment = useCallback((paymentId: string) => {
+  const failPendingPayment = useCallback((paymentId: string, reason?: string) => {
     const target = store.payments.find((payment) => payment.id === paymentId);
     if (!target || target.status !== 'Pending') return;
+    const updated: PaymentRecord = {
+      ...target,
+      status: 'Failed',
+      checked: true,
+      statusMessage: reason || target.statusMessage || 'Marked as failed',
+      recordedBy: currentUser.name || 'Operator',
+    };
     setStore((prev) => ({
       ...prev,
-      payments: prev.payments.map((payment) => payment.id === paymentId
-        ? { ...payment, status: 'Failed', checked: true, recordedBy: currentUser.name }
-        : payment),
-      auditLogs: appendAudit(prev, currentUser.name, 'Marked pending payment as failed', target.reference, target.tenantId),
+      payments: prev.payments.map((payment) => (payment.id === paymentId ? updated : payment)),
+      auditLogs: appendAudit(prev, currentUser.name || 'Operator', 'Marked pending payment as failed', target.reference, target.tenantId),
     }));
-  }, [appendAudit, currentUser.name, store.payments]);
+    const activeUser = firebaseUser || auth.currentUser;
+    if (activeUser) {
+      void upsertTenantScopedRecord(activeUser, target.tenantId, 'payments', updated, true).catch(() => undefined);
+    }
+  }, [appendAudit, currentUser.name, firebaseUser, store.payments]);
+
+  const checkMobileMoneyPaymentStatus = useCallback(
+    async (paymentId: string): Promise<{ status: PaymentRecord['status']; voucherCode: string | null; message: string }> => {
+      const target = store.payments.find((p) => p.id === paymentId);
+      if (!target) {
+        throw new Error('Payment record not found.');
+      }
+      if (target.status === 'Confirmed') {
+        return { status: 'Confirmed', voucherCode: target.voucherCode, message: 'Payment already confirmed.' };
+      }
+      if (target.status === 'Failed' || target.method === 'Manual Cash') {
+        return { status: target.status, voucherCode: target.voucherCode, message: target.statusMessage || 'Payment finalized.' };
+      }
+
+      const resp = await fetch(`/v1/payments/status/${encodeURIComponent(target.reference)}`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok !== true) {
+        throw new Error(data.message || 'Unable to check mobile-money payment status.');
+      }
+
+      if (data.status === 'Confirmed') {
+        const voucherCode = verifyPendingPayment(paymentId, {
+          viaGateway: true,
+          provider: data.provider ?? target.provider,
+          externalTransactionId: data.externalId ?? target.externalTransactionId,
+          statusMessage: data.message ?? 'Confirmed by mobile-money gateway',
+        });
+        return { status: 'Confirmed', voucherCode, message: data.message || 'Payment confirmed.' };
+      }
+
+      if (data.status === 'Failed') {
+        failPendingPayment(paymentId, data.message || 'Mobile-money payment failed or timed out.');
+        return { status: 'Failed', voucherCode: null, message: data.message || 'Payment failed.' };
+      }
+
+      return { status: 'Pending', voucherCode: null, message: data.message || 'Still awaiting customer approval.' };
+    },
+    [failPendingPayment, store.payments, verifyPendingPayment],
+  );
 
   const captivePortalLogin = useCallback(
     (input: { tenantId: string; code: string; password?: string; macAddress?: string; ipAddress?: string }) => {
@@ -1224,18 +1402,24 @@ export function useMukleinifiStore() {
         timestamp: nowIso,
       };
 
+      const updatedVoucher: Voucher = { ...voucher, status: 'Active', activatedAt, expiresAt };
+
       setStore((prev) => ({
         ...prev,
-        vouchers: prev.vouchers.map((v) =>
-          v.id === voucher.id ? { ...v, status: 'Active', activatedAt, expiresAt } : v,
-        ),
+        vouchers: prev.vouchers.map((v) => (v.id === voucher.id ? updatedVoucher : v)),
         sessions: [newSession, ...prev.sessions],
         radiusLogs: [radiusEntry, ...prev.radiusLogs].slice(0, 80),
       }));
 
-      return { ok: true as const, session: newSession, pkg, voucher: { ...voucher, status: 'Active' as const, activatedAt, expiresAt } };
+      const activeUser = firebaseUser || auth.currentUser;
+      if (activeUser) {
+        void upsertTenantScopedRecord(activeUser, input.tenantId, 'vouchers', updatedVoucher, true).catch(() => undefined);
+        void upsertTenantScopedRecord(activeUser, input.tenantId, 'sessions', newSession, false).catch(() => undefined);
+      }
+
+      return { ok: true as const, session: newSession, pkg, voucher: updatedVoucher };
     },
-    [store.customers, store.packages, store.routers, store.sessions, store.vouchers],
+    [firebaseUser, store.customers, store.packages, store.routers, store.sessions, store.vouchers],
   );
 
   // --- New Domain Module Actions ---
@@ -1438,26 +1622,162 @@ export function useMukleinifiStore() {
   }, []);
 
   const requestWithdrawal = useCallback(
-    (input: { tenantId: string; destination: string; channel: WithdrawalRecord['channel']; amountUgx: number }) => {
+    async (input: {
+      tenantId: string;
+      destination: string;
+      channel: WithdrawalRecord['channel'];
+      amountUgx: number;
+      bankCode?: string;
+    }): Promise<WithdrawalRecord> => {
+      const activeUser = firebaseUser || auth.currentUser;
+      if (!activeUser) {
+        throw new Error('Please sign in to your operator account to request a withdrawal.');
+      }
+
+      const tenant = store.tenants.find((t) => t.id === input.tenantId);
+      const settings = store.tenantSettings[input.tenantId] || (tenant ? createDefaultTenantSettings(tenant) : undefined);
+
+      const confirmedOnline = store.payments
+        .filter((p) => p.tenantId === input.tenantId && p.status === 'Confirmed' && p.method !== 'Manual Cash')
+        .reduce((sum, p) => sum + p.amountUgx, 0);
+      const reservedWithdrawals = store.withdrawals
+        .filter((w) => w.tenantId === input.tenantId && (w.status === 'Completed' || w.status === 'Pending'))
+        .reduce((sum, w) => sum + w.amountUgx, 0);
+      const reservedSacco = store.saccoState.transfers
+        .filter((t) => t.tenantId === input.tenantId)
+        .reduce((sum, t) => sum + t.amountUgx, 0);
+      const availableBalance = Math.max(0, confirmedOnline - reservedWithdrawals - reservedSacco);
+
+      const amountUgx = Math.round(Number(input.amountUgx));
+      if (!Number.isFinite(amountUgx) || amountUgx < 1000) {
+        throw new Error('Minimum withdrawal amount is UGX 1,000.');
+      }
+      if (amountUgx > availableBalance) {
+        throw new Error(`Insufficient withdrawable Mobile Money balance (UGX ${availableBalance.toLocaleString()} available).`);
+      }
+
+      const normalizeLast9 = (raw: string) => raw.replace(/[^0-9]/g, '').slice(-9);
+      const cleanDest = input.destination.trim();
+      let beneficiaryName = tenant?.ownerName || currentUser.name || 'Hotspot Operator';
+
+      if (input.channel === 'Bank Transfer') {
+        if (!settings?.bankAccountConfigured || !settings.bankAccountNumber) {
+          throw new Error('Configure and save an approved Bank Transfer account in Settings before withdrawing to a bank.');
+        }
+        beneficiaryName = settings.bankAccountName || beneficiaryName;
+      } else {
+        const destTail = normalizeLast9(cleanDest);
+        const primaryTail = settings?.primaryWithdrawalPhone ? normalizeLast9(settings.primaryWithdrawalPhone) : '';
+        const backupTail = settings?.backupWithdrawalPhone ? normalizeLast9(settings.backupWithdrawalPhone) : '';
+        const allowedTails = [primaryTail, backupTail].filter((t) => t.length >= 9);
+        if (allowedTails.length > 0 && !allowedTails.includes(destTail)) {
+          throw new Error('Destination phone must match one of your approved withdrawal numbers in Settings -> Security & Billing.');
+        }
+        if (backupTail && destTail === backupTail) {
+          beneficiaryName = settings?.backupWithdrawalName || beneficiaryName;
+        } else {
+          beneficiaryName = settings?.primaryWithdrawalName || beneficiaryName;
+        }
+      }
+
+      const idToken = await activeUser.getIdToken();
+      const idempotencyKey = `wdr_${input.tenantId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const resp = await fetch('/v1/withdrawals/initiate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          tenantId: input.tenantId,
+          channel: input.channel,
+          destination: cleanDest,
+          amountUgx,
+          beneficiaryName,
+          bankCode: input.bankCode,
+          idempotencyKey,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok !== true) {
+        throw new Error(data.message || 'Unable to initiate withdrawal.');
+      }
+
       const nowIso = new Date().toISOString();
+      const status: WithdrawalRecord['status'] =
+        data.status === 'Completed' ? 'Completed' : data.status === 'Failed' ? 'Failed' : 'Pending';
+
       const rec: WithdrawalRecord = {
         id: `wdr_${Date.now().toString(36)}`,
         tenantId: input.tenantId,
-        reference: `WDR-${Math.floor(100000 + Math.random() * 900000)}`,
-        destination: input.destination,
+        reference: data.reference || `WDR-${Math.floor(100000 + Math.random() * 900000)}`,
+        destination: data.destination || cleanDest,
         channel: input.channel,
-        amountUgx: input.amountUgx,
-        status: 'Pending',
+        amountUgx,
+        status,
+        provider: data.provider || null,
+        externalTransactionId: data.externalId || null,
+        statusMessage: data.message || null,
+        feeUgx: typeof data.feeUgx === 'number' ? data.feeUgx : 0,
         requestedAt: nowIso,
-        processedAt: null,
+        processedAt: status === 'Completed' ? nowIso : null,
       };
+
       setStore((prev) => ({
         ...prev,
         withdrawals: [rec, ...prev.withdrawals],
-        auditLogs: appendAudit(prev, currentUser.name, 'Requested payout withdrawal', `${rec.reference} · UGX ${rec.amountUgx}`, input.tenantId),
+        auditLogs: appendAudit(
+          prev,
+          currentUser.name || 'Operator',
+          'Requested payout withdrawal',
+          `${rec.reference} · UGX ${rec.amountUgx.toLocaleString()} → ${rec.destination}`,
+          input.tenantId,
+        ),
       }));
+
+      await upsertTenantScopedRecord(activeUser, input.tenantId, 'withdrawals', rec, false).catch(() => undefined);
+      return rec;
     },
-    [appendAudit, currentUser.name],
+    [appendAudit, currentUser.name, firebaseUser, store.payments, store.saccoState.transfers, store.tenantSettings, store.tenants, store.withdrawals],
+  );
+
+  const refreshWithdrawalStatus = useCallback(
+    async (withdrawalId: string): Promise<WithdrawalRecord> => {
+      const target = store.withdrawals.find((w) => w.id === withdrawalId);
+      if (!target) throw new Error('Withdrawal record not found.');
+      const activeUser = firebaseUser || auth.currentUser;
+      if (!activeUser) throw new Error('Sign in to check withdrawal status.');
+
+      const idToken = await activeUser.getIdToken();
+      const resp = await fetch(`/v1/withdrawals/status/${encodeURIComponent(target.reference)}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok !== true) {
+        throw new Error(data.message || 'Unable to check payout status.');
+      }
+
+      const nextStatus: WithdrawalRecord['status'] =
+        data.status === 'Completed' ? 'Completed' : data.status === 'Failed' ? 'Failed' : 'Pending';
+      const nowIso = new Date().toISOString();
+      const updated: WithdrawalRecord = {
+        ...target,
+        status: nextStatus,
+        provider: data.provider ?? target.provider,
+        externalTransactionId: data.externalId ?? target.externalTransactionId,
+        statusMessage: data.message ?? target.statusMessage,
+        feeUgx: typeof data.feeUgx === 'number' ? data.feeUgx : target.feeUgx,
+        processedAt: nextStatus === 'Completed' || nextStatus === 'Failed' ? target.processedAt || nowIso : null,
+      };
+
+      setStore((prev) => ({
+        ...prev,
+        withdrawals: prev.withdrawals.map((w) => (w.id === withdrawalId ? updated : w)),
+      }));
+      await upsertTenantScopedRecord(activeUser, target.tenantId, 'withdrawals', updated, true).catch(() => undefined);
+      return updated;
+    },
+    [firebaseUser, store.withdrawals],
   );
 
   const connectSacco = useCallback((saccoName: string, memberNumber: string) => {
@@ -1674,32 +1994,57 @@ export function useMukleinifiStore() {
     [currentUser.name],
   );
 
-  const updateTenantSettings = useCallback((tenantId: string, patch: Partial<TenantSettings>) => {
-    setStore((prev) => {
-      const tenant = prev.tenants.find((t) => t.id === tenantId);
-      const existing = prev.tenantSettings[tenantId] || (tenant ? createDefaultTenantSettings(tenant) : undefined);
-      if (!existing) return prev;
-      return {
-        ...prev,
-        tenants:
-          patch.businessName || patch.portalDomainSlug
-            ? prev.tenants.map((t) =>
-                t.id === tenantId
-                  ? {
-                      ...t,
-                      name: patch.businessName ? patch.businessName : t.name,
-                      slug: patch.portalDomainSlug ? patch.portalDomainSlug : t.slug,
-                    }
-                  : t,
-              )
+  const updateTenantSettings = useCallback(
+    (tenantId: string, patch: Partial<TenantSettings>) => {
+      let nextSettingsToSync: TenantSettings | null = null;
+      let nextTenantToSync: Tenant | null = null;
+
+      setStore((prev) => {
+        const tenant = prev.tenants.find((t) => t.id === tenantId);
+        const existing = prev.tenantSettings[tenantId] || (tenant ? createDefaultTenantSettings(tenant) : undefined);
+        if (!existing) return prev;
+        const nextSettings = { ...existing, ...patch };
+        nextSettingsToSync = nextSettings;
+        const nextTenant =
+          tenant && (patch.businessName || patch.portalDomainSlug)
+            ? {
+                ...tenant,
+                name: patch.businessName ? patch.businessName : tenant.name,
+                slug: patch.portalDomainSlug ? patch.portalDomainSlug : tenant.slug,
+              }
+            : null;
+        nextTenantToSync = nextTenant;
+
+        return {
+          ...prev,
+          tenants: nextTenant
+            ? prev.tenants.map((t) => (t.id === tenantId ? nextTenant : t))
             : prev.tenants,
-        tenantSettings: {
-          ...prev.tenantSettings,
-          [tenantId]: { ...existing, ...patch },
-        },
-      };
-    });
-  }, []);
+          tenantSettings: {
+            ...prev.tenantSettings,
+            [tenantId]: nextSettings,
+          },
+        };
+      });
+
+      const activeUser = firebaseUser || auth.currentUser;
+      if (activeUser) {
+        if (nextTenantToSync) {
+          void saveTenantToCloud(activeUser, nextTenantToSync).catch(() => undefined);
+        }
+        if (nextSettingsToSync) {
+          void upsertTenantScopedRecord(
+            activeUser,
+            tenantId,
+            'payoutSettings',
+            extractPayoutSettingsRecord(nextSettingsToSync),
+            true,
+          ).catch(() => undefined);
+        }
+      }
+    },
+    [firebaseUser],
+  );
 
   const updateAccessRolePermissions = useCallback((roleId: string, permissions: string[]) => {
     setStore((prev) => ({
@@ -1839,6 +2184,8 @@ export function useMukleinifiStore() {
         | 'customers'
         | 'sessions'
         | 'payments'
+        | 'withdrawals'
+        | 'payoutSettings'
         | 'events'
         | 'radiusLogs'
         | 'staff'
@@ -1846,9 +2193,10 @@ export function useMukleinifiStore() {
       record: T,
       isUpdate = false,
     ) => {
-      if (!firebaseUser) return;
+      const activeUser = firebaseUser || auth.currentUser;
+      if (!activeUser) return;
       try {
-        await upsertTenantScopedRecord(firebaseUser, tenantId, sub, record, isUpdate);
+        await upsertTenantScopedRecord(activeUser, tenantId, sub, record, isUpdate);
       } catch {
         // Handled via structured handleFirestoreError logging
       }
@@ -1866,14 +2214,33 @@ export function useMukleinifiStore() {
       siteName: string;
       plan: SubscriptionPlan;
     }) => {
-      const created = registerOperatorTenant(input);
+      const { newTenant, newSite, newStaff, starterPkg, defaultSettings } =
+        registerOperatorTenantWithObjects(input);
       const activeUser = firebaseUser || auth.currentUser;
-      if (activeUser && activeUser.emailVerified) {
-        void saveTenantToCloud(activeUser, created);
+      if (activeUser) {
+        void (async () => {
+          try {
+            await saveTenantToCloud(activeUser, newTenant);
+            await Promise.all([
+              upsertTenantScopedRecord(activeUser, newTenant.id, 'sites', newSite, false),
+              upsertTenantScopedRecord(activeUser, newTenant.id, 'staff', newStaff, false),
+              upsertTenantScopedRecord(activeUser, newTenant.id, 'packages', starterPkg, false),
+              upsertTenantScopedRecord(
+                activeUser,
+                newTenant.id,
+                'payoutSettings',
+                extractPayoutSettingsRecord(defaultSettings),
+                false,
+              ),
+            ]);
+          } catch {
+            // Structured error handler logs failures cleanly
+          }
+        })();
       }
-      return created;
+      return newTenant;
     },
-    [firebaseUser, registerOperatorTenant],
+    [firebaseUser, registerOperatorTenantWithObjects],
   );
 
   const registerRouterWithCloud = useCallback(
@@ -1931,6 +2298,27 @@ export function useMukleinifiStore() {
     [createPackage, syncRecordIfSignedIn],
   );
 
+  const generateVoucherBatchWithCloud = useCallback(
+    (input: Parameters<typeof generateVoucherBatch>[0]) => {
+      const result = generateVoucherBatch(input);
+      void syncRecordIfSignedIn(input.tenantId, 'batches', result.batch, false);
+      result.vouchers.slice(0, 30).forEach((v) => {
+        void syncRecordIfSignedIn(input.tenantId, 'vouchers', v, false);
+      });
+      return result;
+    },
+    [generateVoucherBatch, syncRecordIfSignedIn],
+  );
+
+  const registerCustomerWithCloud = useCallback(
+    (input: Parameters<typeof registerCustomer>[0]) => {
+      const created = registerCustomer(input);
+      void syncRecordIfSignedIn(input.tenantId, 'customers', created, false);
+      return created;
+    },
+    [registerCustomer, syncRecordIfSignedIn],
+  );
+
   return {
     store,
     currentUser,
@@ -1955,14 +2343,15 @@ export function useMukleinifiStore() {
     createPackage: createPackageWithCloud,
     updatePackage,
     deletePackage,
-    generateVoucherBatch,
+    generateVoucherBatch: generateVoucherBatchWithCloud,
     assignVouchersToAgent,
     updateVoucherStatus,
-    registerCustomer,
+    registerCustomer: registerCustomerWithCloud,
     updateCustomerStatus,
     recordPaymentAndLinkVoucher,
     verifyPendingPayment,
     failPendingPayment,
+    checkMobileMoneyPaymentStatus,
     captivePortalLogin,
     createIpBinding,
     deleteIpBinding,
@@ -1981,6 +2370,7 @@ export function useMukleinifiStore() {
     createVoucherAgent,
     recordAgentSettlement,
     requestWithdrawal,
+    refreshWithdrawalStatus,
     connectSacco,
     addSaccoInstruction,
     addSaccoDestination,

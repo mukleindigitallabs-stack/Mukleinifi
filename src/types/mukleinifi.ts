@@ -217,6 +217,9 @@ export interface PaymentRecord {
   paymentType?: 'Voucher' | 'PPPoE' | 'Agent Batch';
   checked?: boolean;
   status: PaymentStatus;
+  provider?: string | null;
+  externalTransactionId?: string | null;
+  statusMessage?: string | null;
   recordedBy: string;
   createdAt: string;
   verifiedAt: string | null;
@@ -360,8 +363,29 @@ export interface WithdrawalRecord {
   channel: 'MTN Mobile Money' | 'Airtel Money' | 'Bank Transfer';
   amountUgx: number;
   status: 'Completed' | 'Pending' | 'Failed';
+  provider?: string | null;
+  externalTransactionId?: string | null;
+  statusMessage?: string | null;
+  feeUgx?: number;
   requestedAt: string;
   processedAt: string | null;
+}
+
+export interface PayoutSettingsRecord {
+  id: string;
+  primaryWithdrawalPhone: string;
+  primaryWithdrawalName?: string;
+  backupWithdrawalPhone: string;
+  backupWithdrawalName?: string;
+  bankAccountConfigured: boolean;
+  bankAccountLabel: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankAccountName?: string;
+  extendGatewayFeeToCustomers: boolean;
+  allowOnlinePurchases: boolean;
+  mobileMoneyVoucherLength: number;
+  portalDomainSlug: string;
 }
 
 export interface SaccoInstruction {

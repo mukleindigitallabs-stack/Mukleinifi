@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createUserWithEmailAndPassword, sendPasswordResetEmail, signInWithEmailAndPassword, updateProfile } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth';
 import {
   Building2,
   ChevronDown,
@@ -113,6 +119,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
     recordPaymentAndLinkVoucher,
     verifyPendingPayment,
     failPendingPayment,
+    checkMobileMoneyPaymentStatus,
     captivePortalLogin,
     createIpBinding,
     deleteIpBinding,
@@ -131,6 +138,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
     createVoucherAgent,
     recordAgentSettlement,
     requestWithdrawal,
+    refreshWithdrawalStatus,
     connectSacco,
     addSaccoInstruction,
     addSaccoDestination,
@@ -555,6 +563,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
           const fullName = `${firstName} ${lastName}`.trim();
           const credential = await createUserWithEmailAndPassword(auth, email, password);
           await updateProfile(credential.user, { displayName: fullName });
+          void sendEmailVerification(credential.user).catch(() => undefined);
           onPageChange('workspace');
         }}
         onLogin={async (email, password) => {
@@ -585,6 +594,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
           const fullName = `${firstName} ${lastName}`.trim();
           const credential = await createUserWithEmailAndPassword(auth, email, password);
           await updateProfile(credential.user, { displayName: fullName });
+          void sendEmailVerification(credential.user).catch(() => undefined);
           onPageChange('workspace');
         }}
         onLogin={async (email, password) => {
@@ -1170,6 +1180,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
               onRecordPayment={recordPaymentAndLinkVoucher}
               onVerifyPending={verifyPendingPayment}
               onMarkPendingFailed={failPendingPayment}
+              onCheckGatewayStatus={checkMobileMoneyPaymentStatus}
             />
           )}
 
@@ -1227,10 +1238,17 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
           {activeId === 'withdrawals' && (
             <WithdrawalsView
               tenant={activeTenant}
+              settings={activeSettings}
               payments={tenantPayments}
               withdrawals={tenantWithdrawals}
               defaultPhone={activeSettings.primaryWithdrawalPhone}
+              availableBalance={availableOnlineBalance}
               onRequestWithdrawal={requestWithdrawal}
+              onRefreshWithdrawalStatus={refreshWithdrawalStatus}
+              onOpenWithdrawalSettings={() => {
+                setSettingsInitialTab('security');
+                setActiveId('settings');
+              }}
             />
           )}
 
@@ -1428,6 +1446,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
               advertisements={tenantAds}
               onVoucherLogin={captivePortalLogin}
               onPurchasePackage={recordPaymentAndLinkVoucher}
+              onCheckPaymentStatus={checkMobileMoneyPaymentStatus}
               onDisconnectSession={disconnectSession}
               onSubmitFeedback={submitFeedback}
             />

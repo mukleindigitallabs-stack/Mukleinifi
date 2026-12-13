@@ -8,6 +8,7 @@
 5. **Path & Size Hardening**: All document IDs (`userId`, `tenantId`, `recordId`) must match `^[a-zA-Z0-9_\-]+$` with length <= 128; all string fields have explicit `.size()` bounds.
 6. **Temporal Integrity**: `createdAt` is immutable on update and validated as `request.time` on create; `updatedAt` equals `request.time` on create and update.
 7. **Router Heartbeat Exception**: Unauthenticated writes are allowed only to a tenant's `/routerLinks/{routerId}` document when the router presents the active, random token stored in the owner-only `/routerLinkTokens/{routerId}` document. Writes are restricted to the router's own ID and heartbeat fields; reads remain tenant-owner-only and listing is disabled.
+8. **Withdrawal & Payout Destination Isolation**: `/tenants/{tenantId}/withdrawals/{withdrawalId}` and `/tenants/{tenantId}/payoutSettings/{settingId}` are strictly scoped to the tenant owner (`ownerUid == request.auth.uid`) or verified Super Admin (`email_verified == true`). Withdrawals cannot be deleted by operators to preserve payout ledger integrity.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)
 1. Unauthenticated read of `/tenants/ten_kampala_metro`.
@@ -22,3 +23,5 @@
 10. Immutable field mutation: Updating `ownerUid` or `createdAt` on `/tenants/ten_a`.
 11. Orphaned subcollection write: Creating `/tenants/nonexistent_tenant/vouchers/vch_1` where parent `/tenants/nonexistent_tenant` does not exist.
 12. Value poisoning: Updating `monthlyFeeUgx` on `/tenants/ten_a` to a string `"free"` or negative number.
+13. Cross-tenant withdrawal tampering: Operator B creating or reading `/tenants/ten_a/withdrawals/wdr_1` or `/tenants/ten_a/payoutSettings/default`.
+

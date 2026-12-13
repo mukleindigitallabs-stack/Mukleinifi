@@ -23,4 +23,6 @@ export const DIRTY_DOZEN_MATRIX: DirtyDozenCase[] = [
   { id: 10, name: 'Immutable ownerUid mutation on update', collectionPath: '/tenants/ten_a', operation: 'update', expected: 'PERMISSION_DENIED' },
   { id: 11, name: 'Orphaned subcollection write without parent tenant', collectionPath: '/tenants/missing/vouchers/vch_1', operation: 'create', expected: 'PERMISSION_DENIED' },
   { id: 12, name: 'Invalid field type / negative monthlyFeeUgx', collectionPath: '/tenants/ten_a', operation: 'update', expected: 'PERMISSION_DENIED' },
+  { id: 13, name: 'Cross-tenant withdrawal create without tenant ownership', collectionPath: '/tenants/ten_a/withdrawals/wdr_1', operation: 'create', expected: 'PERMISSION_DENIED' },
 ];
+

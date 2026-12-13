@@ -22,12 +22,15 @@ import type {
   MikroTikRouter,
   MukleinifiStore,
   PaymentRecord,
+  PayoutSettingsRecord,
   RadiusAccountingLog,
   RouterEvent,
   StaffMember,
   Tenant,
+  TenantSettings,
   Voucher,
   VoucherBatch,
+  WithdrawalRecord,
 } from '../types/mukleinifi';
 
 export type SubcollectionName =
@@ -39,6 +42,8 @@ export type SubcollectionName =
   | 'customers'
   | 'sessions'
   | 'payments'
+  | 'withdrawals'
+  | 'payoutSettings'
   | 'events'
   | 'radiusLogs'
   | 'staff'
@@ -53,6 +58,8 @@ type RecordTypeMap = {
   customers: 'customer';
   sessions: 'session';
   payments: 'payment';
+  withdrawals: 'withdrawal';
+  payoutSettings: 'payoutSettings';
   events: 'event';
   radiusLogs: 'radius';
   staff: 'staff';
@@ -68,11 +75,48 @@ const RECORD_TYPES: RecordTypeMap = {
   customers: 'customer',
   sessions: 'session',
   payments: 'payment',
+  withdrawals: 'withdrawal',
+  payoutSettings: 'payoutSettings',
   events: 'event',
   radiusLogs: 'radius',
   staff: 'staff',
   auditLogs: 'audit',
 };
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const clean: Record<string, unknown> = {};
+    Object.entries(value as Record<string, unknown>).forEach(([k, v]) => {
+      if (v !== undefined) {
+        clean[k] = stripUndefinedDeep(v);
+      }
+    });
+    return clean as T;
+  }
+  return value;
+}
+
+export function extractPayoutSettingsRecord(settings: TenantSettings): PayoutSettingsRecord {
+  return {
+    id: 'default',
+    primaryWithdrawalPhone: settings.primaryWithdrawalPhone || '',
+    primaryWithdrawalName: settings.primaryWithdrawalName || '',
+    backupWithdrawalPhone: settings.backupWithdrawalPhone || '',
+    backupWithdrawalName: settings.backupWithdrawalName || '',
+    bankAccountConfigured: Boolean(settings.bankAccountConfigured),
+    bankAccountLabel: settings.bankAccountLabel || '',
+    bankName: settings.bankName || '',
+    bankAccountNumber: settings.bankAccountNumber || '',
+    bankAccountName: settings.bankAccountName || '',
+    extendGatewayFeeToCustomers: Boolean(settings.extendGatewayFeeToCustomers),
+    allowOnlinePurchases: settings.allowOnlinePurchases !== false,
+    mobileMoneyVoucherLength: Number(settings.mobileMoneyVoucherLength) || 8,
+    portalDomainSlug: settings.portalDomainSlug || '',
+  };
+}
 
 export async function ensureUserProfile(user: User, defaultTenantId: string): Promise<void> {
   const userPath = `users/${user.uid}`;
@@ -163,23 +207,39 @@ export async function loadTenantWorkspaceFromCloud(
   user: User,
   tenant: Tenant,
   ownerUid: string,
-): Promise<Partial<MukleinifiStore>> {
+): Promise<Partial<MukleinifiStore> & { payoutSettings?: PayoutSettingsRecord | null }> {
   const isSuperAdmin = user.email === 'mukleindigitallabs@gmail.com' && user.emailVerified;
-  const [sites, routers, packages, vouchers, voucherBatches, customers, sessions, payments, routerEvents, radiusLogs, staff, auditLogs] =
-    await Promise.all([
-      fetchTenantSubcollection<HotspotSite>(tenant.id, ownerUid, isSuperAdmin, 'sites', 30),
-      fetchTenantSubcollection<MikroTikRouter>(tenant.id, ownerUid, isSuperAdmin, 'routers', 40),
-      fetchTenantSubcollection<InternetPackage>(tenant.id, ownerUid, isSuperAdmin, 'packages', 40),
-      fetchTenantSubcollection<Voucher>(tenant.id, ownerUid, isSuperAdmin, 'vouchers', 150),
-      fetchTenantSubcollection<VoucherBatch>(tenant.id, ownerUid, isSuperAdmin, 'batches', 30),
-      fetchTenantSubcollection<Customer>(tenant.id, ownerUid, isSuperAdmin, 'customers', 80),
-      fetchTenantSubcollection<ActiveSession>(tenant.id, ownerUid, isSuperAdmin, 'sessions', 60),
-      fetchTenantSubcollection<PaymentRecord>(tenant.id, ownerUid, isSuperAdmin, 'payments', 80),
-      fetchTenantSubcollection<RouterEvent>(tenant.id, ownerUid, isSuperAdmin, 'events', 40),
-      fetchTenantSubcollection<RadiusAccountingLog>(tenant.id, ownerUid, isSuperAdmin, 'radiusLogs', 40),
-      fetchTenantSubcollection<StaffMember>(tenant.id, ownerUid, isSuperAdmin, 'staff', 30),
-      fetchTenantSubcollection<AuditLog>(tenant.id, ownerUid, isSuperAdmin, 'auditLogs', 40),
-    ]);
+  const [
+    sites,
+    routers,
+    packages,
+    vouchers,
+    voucherBatches,
+    customers,
+    sessions,
+    payments,
+    withdrawals,
+    payoutSettingsList,
+    routerEvents,
+    radiusLogs,
+    staff,
+    auditLogs,
+  ] = await Promise.all([
+    fetchTenantSubcollection<HotspotSite>(tenant.id, ownerUid, isSuperAdmin, 'sites', 30),
+    fetchTenantSubcollection<MikroTikRouter>(tenant.id, ownerUid, isSuperAdmin, 'routers', 40),
+    fetchTenantSubcollection<InternetPackage>(tenant.id, ownerUid, isSuperAdmin, 'packages', 40),
+    fetchTenantSubcollection<Voucher>(tenant.id, ownerUid, isSuperAdmin, 'vouchers', 150),
+    fetchTenantSubcollection<VoucherBatch>(tenant.id, ownerUid, isSuperAdmin, 'batches', 30),
+    fetchTenantSubcollection<Customer>(tenant.id, ownerUid, isSuperAdmin, 'customers', 80),
+    fetchTenantSubcollection<ActiveSession>(tenant.id, ownerUid, isSuperAdmin, 'sessions', 60),
+    fetchTenantSubcollection<PaymentRecord>(tenant.id, ownerUid, isSuperAdmin, 'payments', 80),
+    fetchTenantSubcollection<WithdrawalRecord>(tenant.id, ownerUid, isSuperAdmin, 'withdrawals', 80),
+    fetchTenantSubcollection<PayoutSettingsRecord>(tenant.id, ownerUid, isSuperAdmin, 'payoutSettings', 5),
+    fetchTenantSubcollection<RouterEvent>(tenant.id, ownerUid, isSuperAdmin, 'events', 40),
+    fetchTenantSubcollection<RadiusAccountingLog>(tenant.id, ownerUid, isSuperAdmin, 'radiusLogs', 40),
+    fetchTenantSubcollection<StaffMember>(tenant.id, ownerUid, isSuperAdmin, 'staff', 30),
+    fetchTenantSubcollection<AuditLog>(tenant.id, ownerUid, isSuperAdmin, 'auditLogs', 40),
+  ]);
 
   return {
     sites,
@@ -190,6 +250,8 @@ export async function loadTenantWorkspaceFromCloud(
     customers,
     sessions,
     payments,
+    withdrawals,
+    payoutSettings: payoutSettingsList[0] || null,
     routerEvents,
     radiusLogs,
     staff,
@@ -200,24 +262,40 @@ export async function loadTenantWorkspaceFromCloud(
 export async function saveTenantToCloud(user: User, tenant: Tenant): Promise<void> {
   const path = `tenants/${tenant.id}`;
   try {
-    await setDoc(doc(db, 'tenants', tenant.id), {
-      id: tenant.id,
-      ownerUid: user.uid,
-      name: tenant.name.slice(0, 120),
-      slug: tenant.slug.slice(0, 120),
-      ownerName: tenant.ownerName.slice(0, 120),
-      email: tenant.email.slice(0, 254),
-      phone: tenant.phone.slice(0, 40),
-      city: tenant.city.slice(0, 80),
-      country: tenant.country.slice(0, 80),
-      currency: tenant.currency,
-      plan: tenant.plan,
-      subscriptionStatus: tenant.subscriptionStatus,
-      monthlyFeeUgx: tenant.monthlyFeeUgx,
-      routerQuota: tenant.routerQuota,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    const ref = doc(db, 'tenants', tenant.id);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        name: tenant.name.slice(0, 120),
+        slug: tenant.slug.slice(0, 120),
+        ownerName: tenant.ownerName.slice(0, 120),
+        email: tenant.email.slice(0, 254),
+        phone: tenant.phone.slice(0, 40),
+        city: tenant.city.slice(0, 80),
+        country: tenant.country.slice(0, 80),
+        currency: tenant.currency,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: tenant.id,
+        ownerUid: user.uid,
+        name: tenant.name.slice(0, 120),
+        slug: tenant.slug.slice(0, 120),
+        ownerName: tenant.ownerName.slice(0, 120),
+        email: tenant.email.slice(0, 254),
+        phone: tenant.phone.slice(0, 40),
+        city: tenant.city.slice(0, 80),
+        country: tenant.country.slice(0, 80),
+        currency: tenant.currency,
+        plan: tenant.plan,
+        subscriptionStatus: tenant.subscriptionStatus,
+        monthlyFeeUgx: tenant.monthlyFeeUgx,
+        routerQuota: tenant.routerQuota,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -232,24 +310,28 @@ export async function upsertTenantScopedRecord<T extends { id: string }>(
   ownerUid = user.uid,
 ): Promise<void> {
   const path = `tenants/${tenantId}/${sub}/${record.id}`;
+  const cleanRecord = stripUndefinedDeep(record);
   try {
     const ref = doc(db, 'tenants', tenantId, sub, record.id);
     if (isUpdate) {
-      await updateDoc(ref, {
-        payload: record,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        id: record.id,
-        tenantId,
-        ownerUid,
-        recordType: RECORD_TYPES[sub],
-        payload: record,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      const existingSnap = await getDoc(ref);
+      if (existingSnap.exists()) {
+        await updateDoc(ref, {
+          payload: cleanRecord,
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
     }
+    await setDoc(ref, {
+      id: record.id,
+      tenantId,
+      ownerUid,
+      recordType: RECORD_TYPES[sub],
+      payload: cleanRecord,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, isUpdate ? OperationType.UPDATE : OperationType.CREATE, path);
   }
@@ -275,7 +357,7 @@ export async function syncTenantSnapshotToCloud(
             tenantId: tenant.id,
             ownerUid: user.uid,
             recordType: RECORD_TYPES[sub],
-            payload: item,
+            payload: stripUndefinedDeep(item),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -287,11 +369,28 @@ export async function syncTenantSnapshotToCloud(
     addItems('packages', store.packages, 6);
     addItems('vouchers', store.vouchers, 10);
     addItems('customers', store.customers, 5);
-    addItems('payments', store.payments, 6);
+    addItems('payments', store.payments, 10);
+    addItems('withdrawals', store.withdrawals, 10);
     addItems('staff', store.staff, 5);
+
+    const tenantSetting = store.tenantSettings[tenant.id];
+    if (tenantSetting) {
+      const payoutPayload = extractPayoutSettingsRecord(tenantSetting);
+      const payoutRef = doc(db, 'tenants', tenant.id, 'payoutSettings', payoutPayload.id);
+      batch.set(payoutRef, {
+        id: payoutPayload.id,
+        tenantId: tenant.id,
+        ownerUid: user.uid,
+        recordType: RECORD_TYPES.payoutSettings,
+        payload: stripUndefinedDeep(payoutPayload),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
 
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+

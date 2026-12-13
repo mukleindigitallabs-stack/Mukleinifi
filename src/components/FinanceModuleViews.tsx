@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
   Check,
@@ -7,6 +7,7 @@ import {
   Flag,
   Landmark,
   Link2,
+  Loader2,
   Plus,
   RefreshCw,
   Trash2,
@@ -24,11 +25,12 @@ import type {
   SaccoDestination,
   SaccoInstruction,
   Tenant,
+  TenantSettings,
   Voucher,
   VoucherAgent,
   WithdrawalRecord,
 } from '../types/mukleinifi';
-import { formatDateTime } from '../utils/formatters';
+import { detectUgandaMobileNetwork, formatDateTime } from '../utils/formatters';
 import { EmptyTableState, PerPageFooter, TableSearchBar } from './shared/TableShell';
 
 // ============================================================================
@@ -1323,33 +1325,121 @@ export const RevenueHistoryView: React.FC<RevenueHistoryViewProps> = ({
 // ============================================================================
 // 5. WITHDRAWALS VIEW
 // ============================================================================
+interface WithdrawalGatewaySummary {
+  primaryProvider: string | null;
+  disbursements?: {
+    marzpayConfigured?: boolean;
+    mtnConfigured?: boolean;
+    airtelConfigured?: boolean;
+    bankConfigured?: boolean;
+    anyConfigured?: boolean;
+  };
+}
+
 interface WithdrawalsViewProps {
   tenant: Tenant;
+  settings: TenantSettings;
   payments: PaymentRecord[];
   withdrawals: WithdrawalRecord[];
   defaultPhone: string;
+  availableBalance?: number;
   onRequestWithdrawal: (input: {
     tenantId: string;
     destination: string;
     channel: WithdrawalRecord['channel'];
     amountUgx: number;
-  }) => void;
+    bankCode?: string;
+  }) => Promise<WithdrawalRecord>;
+  onRefreshWithdrawalStatus?: (withdrawalId: string) => Promise<WithdrawalRecord>;
+  onOpenWithdrawalSettings?: () => void;
 }
 
 export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
   tenant,
+  settings,
   payments,
   withdrawals,
   defaultPhone,
+  availableBalance: availableBalanceProp,
   onRequestWithdrawal,
+  onRefreshWithdrawalStatus,
+  onOpenWithdrawalSettings,
 }) => {
   const { formatMoney } = usePrivacy();
   const [search, setSearch] = useState('');
   const [perPage, setPerPage] = useState(10);
   const [showForm, setShowForm] = useState(false);
-  const [channel, setChannel] = useState<WithdrawalRecord['channel']>('MTN Mobile Money');
-  const [destination, setDestination] = useState(defaultPhone || tenant.phone);
+  const initialPhone = settings.primaryWithdrawalPhone || defaultPhone || tenant.phone;
+  const [channel, setChannel] = useState<WithdrawalRecord['channel']>(
+    () => detectUgandaMobileNetwork(initialPhone) || 'MTN Mobile Money',
+  );
+  const [destination, setDestination] = useState(initialPhone);
   const [amountUgx, setAmountUgx] = useState('50000');
+  const [submitting, setSubmitting] = useState(false);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [gatewayStatus, setGatewayStatus] = useState<WithdrawalGatewaySummary | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'pending' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/v1/payments/gateway-status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.ok) {
+          setGatewayStatus(data);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const approvedMobileNumbers = useMemo(() => {
+    const items: Array<{ label: string; value: string }> = [];
+    const primary = settings.primaryWithdrawalPhone?.trim();
+    const backup = settings.backupWithdrawalPhone?.trim();
+    if (primary) {
+      items.push({
+        label: `Primary (${settings.primaryWithdrawalName || 'Owner'}) · ${primary}`,
+        value: primary,
+      });
+    }
+    if (backup && backup !== primary) {
+      items.push({
+        label: `Backup (${settings.backupWithdrawalName || 'Backup'}) · ${backup}`,
+        value: backup,
+      });
+    }
+    return items;
+  }, [
+    settings.backupWithdrawalName,
+    settings.backupWithdrawalPhone,
+    settings.primaryWithdrawalName,
+    settings.primaryWithdrawalPhone,
+  ]);
+
+  const approvedBankLabel = settings.bankAccountConfigured && settings.bankAccountNumber
+    ? `${settings.bankName || 'Bank'} · ${settings.bankAccountNumber} (${settings.bankAccountName || tenant.ownerName})`
+    : '';
+
+  useEffect(() => {
+    if (channel === 'Bank Transfer') {
+      setDestination(approvedBankLabel);
+      return;
+    }
+    if (approvedMobileNumbers.length > 0) {
+      const stillValid = approvedMobileNumbers.some((item) => item.value === destination);
+      if (!stillValid) {
+        const nextDest = approvedMobileNumbers[0].value;
+        setDestination(nextDest);
+        const detected = detectUgandaMobileNetwork(nextDest);
+        if (detected) setChannel(detected);
+      }
+    } else if (!destination || destination === approvedBankLabel) {
+      setDestination(defaultPhone || tenant.phone || '');
+    }
+  }, [approvedBankLabel, approvedMobileNumbers, channel, defaultPhone, destination, tenant.phone]);
 
   const onlineEarnings = useMemo(
     () => payments.filter((p) => p.status === 'Confirmed' && p.method !== 'Manual Cash').reduce((s, p) => s + p.amountUgx, 0),
@@ -1363,7 +1453,10 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
     () => withdrawals.filter((w) => w.status === 'Pending').reduce((s, w) => s + w.amountUgx, 0),
     [withdrawals],
   );
-  const availableBalance = Math.max(0, onlineEarnings - totalWithdrawn - pendingWithdrawals);
+  const availableBalance =
+    typeof availableBalanceProp === 'number'
+      ? availableBalanceProp
+      : Math.max(0, onlineEarnings - totalWithdrawn - pendingWithdrawals);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1376,13 +1469,73 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
     );
   }, [search, withdrawals]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (availableBalance < 1000) return;
-    const amt = Math.min(availableBalance, Math.max(1000, Number(amountUgx) || 0));
-    if (amt <= 0) return;
-    onRequestWithdrawal({ tenantId: tenant.id, destination, channel, amountUgx: amt });
-    setShowForm(false);
+    setFeedback(null);
+    if (availableBalance < 1000) {
+      setFeedback({ type: 'error', text: `Minimum 1,000 ${tenant.currency} confirmed online balance required.` });
+      return;
+    }
+    const amt = Math.round(Number(amountUgx) || 0);
+    if (amt < 1000 || amt > availableBalance) {
+      setFeedback({
+        type: 'error',
+        text: `Enter an amount between 1,000 and ${availableBalance.toLocaleString()} ${tenant.currency}.`,
+      });
+      return;
+    }
+    if (!destination.trim()) {
+      setFeedback({
+        type: 'error',
+        text: 'Select or configure an approved payout destination first.',
+      });
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const rec = await onRequestWithdrawal({
+        tenantId: tenant.id,
+        destination: destination.trim(),
+        channel,
+        amountUgx: amt,
+      });
+      setShowForm(false);
+      setFeedback({
+        type: rec.status === 'Completed' ? 'success' : rec.status === 'Failed' ? 'error' : 'pending',
+        text:
+          rec.statusMessage ||
+          (rec.status === 'Completed'
+            ? `Payout ${rec.reference} completed (${formatMoney(rec.amountUgx, tenant.currency)} → ${rec.destination}).`
+            : `Payout ${rec.reference} submitted (${rec.status}). Track status in the history table below.`),
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to initiate withdrawal.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRefreshRow = async (w: WithdrawalRecord) => {
+    if (!onRefreshWithdrawalStatus) return;
+    setRefreshingId(w.id);
+    try {
+      const updated = await onRefreshWithdrawalStatus(w.id);
+      setFeedback({
+        type: updated.status === 'Completed' ? 'success' : updated.status === 'Failed' ? 'error' : 'pending',
+        text: updated.statusMessage || `Withdrawal ${updated.reference} is ${updated.status}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to refresh payout status.',
+      });
+    } finally {
+      setRefreshingId(null);
+    }
   };
 
   return (
@@ -1394,15 +1547,48 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
             Transfer collected MTN MoMo &amp; Airtel Money sales to your approved payout number or bank account
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowForm((p) => !p)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>Request Withdrawal</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {onOpenWithdrawalSettings && (
+            <button
+              type="button"
+              onClick={onOpenWithdrawalSettings}
+              className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Approved Payout Numbers
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setFeedback(null);
+              setShowForm((p) => !p);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{showForm ? 'Close Form' : 'Request Withdrawal'}</span>
+          </button>
+        </div>
       </div>
+
+      {gatewayStatus && (
+        <div className={`rounded-xl border px-4 py-3 text-xs ${gatewayStatus.disbursements?.anyConfigured ? 'border-teal-200 bg-teal-50/70 text-teal-900' : 'border-amber-200 bg-amber-50/70 text-amber-900'}`}>
+          {gatewayStatus.disbursements?.marzpayConfigured
+            ? 'MarzPay Mobile Money disbursement is active. Payouts to your approved MTN MoMo or Airtel Money number are sent directly via MarzPay.'
+            : gatewayStatus.disbursements?.anyConfigured
+            ? 'Mobile Money payout gateway is active for approved destinations.'
+            : 'Live Mobile Money payout credentials are not configured yet on the server. Withdrawal requests remain Pending until processed by settlement ops.'}
+        </div>
+      )}
+
+      {feedback && (
+        <div className={`flex items-center justify-between rounded-lg border px-4 py-3 text-xs font-medium ${feedback.type === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : feedback.type === 'pending' ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-red-200 bg-red-50 text-red-800'}`}>
+          <span>{feedback.text}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="underline">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-5">
@@ -1437,7 +1623,18 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
 
       {showForm && (
         <form onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-          <h2 className="text-base font-semibold text-slate-900">Request Payout</h2>
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <h2 className="text-base font-semibold text-slate-900">Request Payout</h2>
+            {onOpenWithdrawalSettings && (
+              <button
+                type="button"
+                onClick={onOpenWithdrawalSettings}
+                className="text-xs font-medium text-teal-700 hover:underline"
+              >
+                Manage approved payout numbers in Settings →
+              </button>
+            )}
+          </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Payout Channel</label>
@@ -1453,13 +1650,45 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Approved Destination</label>
-              <input
-                type="text"
-                required
-                value={destination}
-                onChange={(e) => setDestination(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
-              />
+              {channel === 'Bank Transfer' ? (
+                <input
+                  type="text"
+                  readOnly
+                  value={approvedBankLabel || 'No bank account configured in Settings'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-700"
+                />
+              ) : approvedMobileNumbers.length > 0 ? (
+                <select
+                  value={destination}
+                  onChange={(e) => {
+                    const nextDest = e.target.value;
+                    setDestination(nextDest);
+                    const detected = detectUgandaMobileNetwork(nextDest);
+                    if (detected) setChannel(detected);
+                  }}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-teal-600 focus:outline-none"
+                >
+                  {approvedMobileNumbers.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  required
+                  value={destination}
+                  onChange={(e) => {
+                    const nextDest = e.target.value;
+                    setDestination(nextDest);
+                    const detected = detectUgandaMobileNetwork(nextDest);
+                    if (detected) setChannel(detected);
+                  }}
+                  placeholder="0772 / 0752 or +256 7XX XXX XXX"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
+                />
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Amount ({tenant.currency})</label>
@@ -1467,6 +1696,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
                 type="number"
                 required
                 min={1000}
+                max={Math.max(1000, availableBalance)}
                 value={amountUgx}
                 onChange={(e) => setAmountUgx(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
@@ -1476,17 +1706,20 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
           <div className="flex items-center justify-between gap-2">
             {availableBalance < 1000 ? (
               <span className="text-xs text-amber-700">Minimum 1,000 {tenant.currency} confirmed online balance required to request a payout.</span>
-            ) : <span />}
+            ) : (
+              <span className="text-xs text-slate-500">Max withdrawable: {formatMoney(availableBalance, tenant.currency)}</span>
+            )}
             <div className="flex gap-2">
               <button type="button" onClick={() => setShowForm(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700">
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={availableBalance < 1000}
-                className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                disabled={submitting || availableBalance < 1000 || (channel === 'Bank Transfer' && !approvedBankLabel)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
               >
-                Submit Payout Request
+                {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{submitting ? 'Submitting…' : 'Submit Payout Request'}</span>
               </button>
             </div>
           </div>
@@ -1496,7 +1729,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
       <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="border-b border-slate-200 px-6 py-4">
           <h2 className="text-sm font-semibold text-slate-900">Withdrawal History</h2>
-          <p className="text-xs text-slate-500">Track all your withdrawal requests and their status</p>
+          <p className="text-xs text-slate-500">Track all your withdrawal requests and their live payout status</p>
         </div>
         <TableSearchBar
           value={search}
@@ -1517,20 +1750,52 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
                     <th className="px-4 py-3 font-medium">Destination</th>
                     <th className="px-4 py-3 font-medium">Status</th>
                     <th className="px-4 py-3 font-medium text-right">Amount</th>
-                    <th className="px-6 py-3 font-medium text-right">Requested</th>
+                    <th className="px-4 py-3 font-medium text-right">Requested</th>
+                    <th className="px-6 py-3 font-medium text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filtered.slice(0, perPage).map((w) => (
                     <tr key={w.id} className="hover:bg-slate-50/70">
-                      <td className="px-6 py-3.5 font-mono font-semibold text-slate-900">{w.reference}</td>
+                      <td className="px-6 py-3.5 font-mono font-semibold text-slate-900">
+                        <div>{w.reference}</div>
+                        {w.provider && (
+                          <div className="text-[10px] font-normal uppercase text-slate-400">{w.provider}</div>
+                        )}
+                      </td>
                       <td className="px-4 py-3.5 text-slate-700">{w.channel}</td>
                       <td className="px-4 py-3.5 font-mono text-slate-600">{w.destination}</td>
-                      <td className={`px-4 py-3.5 font-semibold ${w.status === 'Completed' ? 'text-emerald-700' : w.status === 'Failed' ? 'text-red-600' : 'text-amber-700'}`}>{w.status}</td>
+                      <td className="px-4 py-3.5">
+                        <span className={`font-semibold ${w.status === 'Completed' ? 'text-emerald-700' : w.status === 'Failed' ? 'text-red-600' : 'text-amber-700'}`}>
+                          {w.status}
+                        </span>
+                        {w.statusMessage && (
+                          <div className="mt-0.5 max-w-[220px] truncate text-[10px] text-slate-400" title={w.statusMessage}>
+                            {w.statusMessage}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
                         {formatMoney(w.amountUgx, tenant.currency)}
                       </td>
-                      <td className="px-6 py-3.5 text-right text-slate-500 tabular-nums">{formatDateTime(w.requestedAt)}</td>
+                      <td className="px-4 py-3.5 text-right text-slate-500 tabular-nums">{formatDateTime(w.requestedAt)}</td>
+                      <td className="px-6 py-3.5 text-right">
+                        {w.status === 'Pending' && onRefreshWithdrawalStatus ? (
+                          <button
+                            type="button"
+                            disabled={refreshingId === w.id}
+                            onClick={() => void handleRefreshRow(w)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            {refreshingId === w.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                            <span>Check Status</span>
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">
+                            {w.processedAt ? formatDateTime(w.processedAt) : '—'}
+                          </span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

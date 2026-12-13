@@ -5,7 +5,14 @@ import { ExpressAdapter } from '@nestjs/platform-express';
 import { AppModule } from '../../src/backend/app.module.ts';
 
 const expressApp = express();
-expressApp.use(express.json({ limit: '1mb' }));
+expressApp.use(
+  express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => {
+      (req as Request & { rawBody?: Buffer }).rawBody = buf;
+    },
+  }),
+);
 
 let bootstrapPromise: Promise<void> | undefined;
 

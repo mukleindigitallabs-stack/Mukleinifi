@@ -64,7 +64,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "recordType": { "type": "string", "enum": ["site", "router", "package", "voucher", "batch", "customer", "session", "payment", "event", "radius", "staff", "audit"] },
+        "recordType": { "type": "string", "enum": ["site", "router", "package", "voucher", "batch", "customer", "session", "payment", "withdrawal", "payoutSettings", "event", "radius", "staff", "audit"] },
         "payload": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -109,6 +109,14 @@
       "schema": { "$ref": "#/entities/TenantScopedRecord" },
       "description": "MTN Mobile Money, Airtel Money, and manual cash transactions."
     },
+    "/tenants/{tenantId}/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/TenantScopedRecord" },
+      "description": "Mobile money and bank payout withdrawal ledger entries."
+    },
+    "/tenants/{tenantId}/payoutSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/TenantScopedRecord" },
+      "description": "Approved withdrawal mobile money numbers, bank destination, and checkout settings."
+    },
     "/tenants/{tenantId}/events/{eventId}": {
       "schema": { "$ref": "#/entities/TenantScopedRecord" },
       "description": "Router connectivity test and voucher sync logs."
@@ -131,3 +139,4 @@
     }
   }
 }
+

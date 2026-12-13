@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Check, CheckCircle2, Download, Plus, XCircle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Check, CheckCircle2, Download, Loader2, Plus, RefreshCw, XCircle } from 'lucide-react';
 import type {
   HotspotSite,
   InternetPackage,
@@ -9,8 +9,16 @@ import type {
   Tenant,
   Voucher,
 } from '../types/mukleinifi';
-import { downloadCsv, formatDateTime, formatUgx } from '../utils/formatters';
+import { detectUgandaMobileNetwork, downloadCsv, formatDateTime, formatUgx } from '../utils/formatters';
 import { EmptyTableState, PerPageFooter, SegmentedTabs, TableSearchBar } from './shared/TableShell';
+
+interface GatewayStatusSummary {
+  primaryProvider: string | null;
+  collections?: {
+    marzpayConfigured?: boolean;
+    anyConfigured?: boolean;
+  };
+}
 
 interface PaymentsViewProps {
   tenant: Tenant;
@@ -30,9 +38,19 @@ interface PaymentsViewProps {
     siteId: string;
     routerId: string;
     existingVoucherCode?: string;
-  }) => Promise<{ payment: PaymentRecord; voucherCode: string | null }>;
+  }) => Promise<{
+    payment: PaymentRecord;
+    voucherCode: string | null;
+    gatewayConfigured?: boolean;
+    message?: string | null;
+  }>;
   onVerifyPending: (paymentId: string) => void;
   onMarkPendingFailed: (paymentId: string) => void;
+  onCheckGatewayStatus?: (paymentId: string) => Promise<{
+    status: PaymentRecord['status'];
+    voucherCode: string | null;
+    message: string;
+  }>;
 }
 
 export const PaymentsView: React.FC<PaymentsViewProps> = ({
@@ -47,12 +65,15 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   onRecordPayment,
   onVerifyPending,
   onMarkPendingFailed,
+  onCheckGatewayStatus,
 }) => {
   const [showForm, setShowForm] = useState(initialShowForm);
   const [statusTab, setStatusTab] = useState<'Confirmed' | 'Pending' | 'Failed'>('Confirmed');
   const [searchQuery, setSearchQuery] = useState('');
   const [perPage, setPerPage] = useState(10);
   const [submitting, setSubmitting] = useState(false);
+  const [checkingPaymentId, setCheckingPaymentId] = useState<string | null>(null);
+  const [gatewayStatus, setGatewayStatus] = useState<GatewayStatusSummary | null>(null);
   const [banner, setBanner] = useState<{ type: 'success' | 'pending' | 'error'; text: string } | null>(null);
 
   const [method, setMethod] = useState<PaymentMethod>('MTN Mobile Money');
@@ -64,6 +85,21 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   const [existingVoucherCode, setExistingVoucherCode] = useState('');
 
   const unusedVouchers = useMemo(() => vouchers.filter((v) => v.status === 'Unused'), [vouchers]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/v1/payments/gateway-status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.ok) {
+          setGatewayStatus(data);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const kpis = useMemo(() => {
     const now = Date.now();
@@ -134,7 +170,9 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
         setStatusTab('Pending');
         setBanner({
           type: 'pending',
-          text: `Payment ${res.payment.reference} is pending verification. No voucher has been issued yet.`,
+          text:
+            res.message ||
+            `Payment ${res.payment.reference} is pending verification. No voucher has been issued yet.`,
         });
       } else {
         setStatusTab('Confirmed');
@@ -150,6 +188,39 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
       });
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleCheckStatus = async (payment: PaymentRecord) => {
+    if (!onCheckGatewayStatus) return;
+    setCheckingPaymentId(payment.id);
+    try {
+      const result = await onCheckGatewayStatus(payment.id);
+      if (result.status === 'Confirmed') {
+        setStatusTab('Confirmed');
+        setBanner({
+          type: 'success',
+          text: `Payment ${payment.reference} confirmed! Voucher ${result.voucherCode || '—'} issued automatically.`,
+        });
+      } else if (result.status === 'Failed') {
+        setStatusTab('Failed');
+        setBanner({
+          type: 'error',
+          text: `Payment ${payment.reference} failed: ${result.message}`,
+        });
+      } else {
+        setBanner({
+          type: 'pending',
+          text: `${payment.reference}: ${result.message}`,
+        });
+      }
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to check gateway status.',
+      });
+    } finally {
+      setCheckingPaymentId(null);
     }
   };
 
@@ -245,8 +316,23 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
 
       {showForm && (
         <form onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-          <h2 className="text-base font-semibold text-slate-900">Record a Payment</h2>
-          <p className="text-xs text-slate-500">Cash is confirmed when recorded. This workspace does not yet send mobile-money prompts; those entries stay pending until you verify receipt and issue access.</p>
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <h2 className="text-base font-semibold text-slate-900">Record a Payment</h2>
+            {gatewayStatus && (
+              <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium ${gatewayStatus.collections?.anyConfigured ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+                {gatewayStatus.collections?.marzpayConfigured
+                  ? 'MarzPay Active (MTN MoMo & Airtel Money)'
+                  : gatewayStatus.collections?.anyConfigured
+                  ? 'Mobile Money Gateway Active'
+                  : 'Manual Verification Mode'}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-slate-500">
+            {gatewayStatus?.collections?.anyConfigured
+              ? 'Cash is confirmed immediately. MarzPay collects for both MTN MoMo and Airtel Money, triggering a live PIN prompt on the customer phone and issuing the voucher once confirmed.'
+              : 'Cash is confirmed when recorded. Configure MarzPay credentials on the server to collect live MTN MoMo and Airtel Money payments automatically.'}
+          </p>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Payment Channel</label>
@@ -255,8 +341,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 onChange={(e) => setMethod(e.target.value as PaymentMethod)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-teal-600 focus:outline-none"
               >
-                <option value="MTN Mobile Money">MTN Mobile Money</option>
-                <option value="Airtel Money">Airtel Money</option>
+                <option value="MTN Mobile Money">MTN Mobile Money (MarzPay)</option>
+                <option value="Airtel Money">Airtel Money (MarzPay)</option>
                 <option value="Manual Cash">Manual Cash Payment</option>
               </select>
             </div>
@@ -266,8 +352,15 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 type="text"
                 required
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+256 772 000 000"
+                onChange={(e) => {
+                  const nextPhone = e.target.value;
+                  setPhone(nextPhone);
+                  if (method !== 'Manual Cash') {
+                    const detected = detectUgandaMobileNetwork(nextPhone);
+                    if (detected) setMethod(detected);
+                  }
+                }}
+                placeholder="0772 / 0752 or +256 7XX XXX XXX"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -343,7 +436,13 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
               disabled={submitting}
               className="rounded-lg bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
             >
-              {submitting ? 'Processing...' : method === 'Manual Cash' ? 'Record Cash Payment' : 'Create Pending Payment'}
+              {submitting
+                ? 'Processing...'
+                : method === 'Manual Cash'
+                ? 'Record Cash Payment'
+                : gatewayStatus?.collections?.anyConfigured
+                ? 'Send Mobile Money Prompt'
+                : 'Create Pending Payment'}
             </button>
           </div>
         </form>
@@ -426,6 +525,22 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                       <td className="px-5 py-3.5 text-right">
                         {p.status === 'Pending' ? (
                           <div className="inline-flex items-center gap-1.5">
+                            {p.method !== 'Manual Cash' && onCheckGatewayStatus && (
+                              <button
+                                type="button"
+                                disabled={checkingPaymentId === p.id}
+                                onClick={() => void handleCheckStatus(p)}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                                title="Query live Mobile Money gateway status"
+                              >
+                                {checkingPaymentId === p.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <RefreshCw className="h-3 w-3" />
+                                )}
+                                <span>Check Status</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
