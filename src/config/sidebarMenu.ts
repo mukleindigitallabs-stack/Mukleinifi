@@ -20,6 +20,7 @@ import {
   Package,
   Radio,
   Settings,
+  Shield,
   ShieldCheck,
   Ticket,
   UserPlus,
@@ -51,6 +52,12 @@ export interface SidebarSection {
   /** Ordered list of navigation items within this section */
   items: SidebarItem[];
 }
+
+export const SUPERADMIN_MENU_SECTION: SidebarSection = {
+  id: 'platform-admin',
+  title: 'Platform Admin',
+  items: [{ id: 'super-admin', label: 'Super Admin Console', icon: Shield }],
+};
 
 /**
  * Mukleinifi ISP & Hotspot Billing navigation menu configuration.
@@ -133,3 +140,10 @@ export const MENU: SidebarSection[] = [
     ],
   },
 ];
+
+export function getMenuForRole(role?: string): SidebarSection[] {
+  if (role === 'SuperAdmin') {
+    return [MENU[0], SUPERADMIN_MENU_SECTION, ...MENU.slice(1)];
+  }
+  return MENU;
+}

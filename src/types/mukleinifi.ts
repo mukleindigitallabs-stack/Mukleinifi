@@ -22,6 +22,7 @@ export type PortalTemplateId =
 
 export interface Tenant {
   id: string;
+  ownerUid?: string;
   name: string;
   slug: string;
   ownerName: string;
@@ -37,6 +38,14 @@ export interface Tenant {
   createdAt: string;
   trialEndsAt?: string;
   referralCode?: string;
+}
+
+export interface AdminRegistryRecord {
+  uid: string;
+  email: string;
+  label: string;
+  grantedBy: string;
+  createdAt: string;
 }
 
 export interface StaffMember {

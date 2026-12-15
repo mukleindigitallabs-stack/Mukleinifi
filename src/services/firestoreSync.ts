@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -12,9 +13,11 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { isBootstrapSuperAdminEmail } from '../config/superAdmin';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   ActiveSession,
+  AdminRegistryRecord,
   AuditLog,
   Customer,
   HotspotSite,
@@ -118,13 +121,29 @@ export function extractPayoutSettingsRecord(settings: TenantSettings): PayoutSet
   };
 }
 
-export async function ensureUserProfile(user: User, defaultTenantId: string): Promise<void> {
+export async function checkIsSuperAdmin(user: User | null): Promise<boolean> {
+  if (!user || !user.emailVerified) return false;
+  if (isBootstrapSuperAdminEmail(user.email, user.emailVerified)) {
+    return true;
+  }
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+    return adminSnap.exists();
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureUserProfile(
+  user: User,
+  defaultTenantId: string,
+  isSuperAdmin = false,
+): Promise<void> {
   const userPath = `users/${user.uid}`;
   try {
     const ref = doc(db, 'users', user.uid);
     const snap = await getDoc(ref);
     if (!snap.exists()) {
-      const isSuperAdmin = user.email === 'mukleindigitallabs@gmail.com' && user.emailVerified;
       await setDoc(ref, {
         uid: user.uid,
         email: user.email || '',
@@ -135,28 +154,36 @@ export async function ensureUserProfile(user: User, defaultTenantId: string): Pr
         updatedAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(ref, {
+      const existingData = snap.data();
+      const patch: Record<string, unknown> = {
         displayName: (user.displayName || user.email || 'Operator').slice(0, 120),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (defaultTenantId && defaultTenantId !== 'pending_setup' && existingData?.activeTenantId !== defaultTenantId) {
+        patch.activeTenantId = defaultTenantId;
+      }
+      if (isSuperAdmin && existingData?.role !== 'SuperAdmin') {
+        patch.role = 'SuperAdmin';
+      }
+      await updateDoc(ref, patch);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);
   }
 }
 
-export async function fetchOperatorTenants(user: User): Promise<Tenant[]> {
+export async function fetchOperatorTenants(user: User, isSuperAdmin = false): Promise<Tenant[]> {
   const path = 'tenants';
   try {
-    const isSuperAdmin = user.email === 'mukleindigitallabs@gmail.com' && user.emailVerified;
     const q = isSuperAdmin
-      ? query(collection(db, 'tenants'), limit(30))
+      ? query(collection(db, 'tenants'), limit(50))
       : query(collection(db, 'tenants'), where('ownerUid', '==', user.uid), limit(25));
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
       return {
         id: data.id,
+        ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : undefined,
         name: data.name,
         slug: data.slug,
         ownerName: data.ownerName,
@@ -207,8 +234,10 @@ export async function loadTenantWorkspaceFromCloud(
   user: User,
   tenant: Tenant,
   ownerUid: string,
+  isSuperAdminOverride?: boolean,
 ): Promise<Partial<MukleinifiStore> & { payoutSettings?: PayoutSettingsRecord | null }> {
-  const isSuperAdmin = user.email === 'mukleindigitallabs@gmail.com' && user.emailVerified;
+  const isSuperAdmin =
+    typeof isSuperAdminOverride === 'boolean' ? isSuperAdminOverride : await checkIsSuperAdmin(user);
   const [
     sites,
     routers,
@@ -279,7 +308,7 @@ export async function saveTenantToCloud(user: User, tenant: Tenant): Promise<voi
     } else {
       await setDoc(ref, {
         id: tenant.id,
-        ownerUid: user.uid,
+        ownerUid: tenant.ownerUid || user.uid,
         name: tenant.name.slice(0, 120),
         slug: tenant.slug.slice(0, 120),
         ownerName: tenant.ownerName.slice(0, 120),
@@ -298,6 +327,75 @@ export async function saveTenantToCloud(user: User, tenant: Tenant): Promise<voi
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateTenantSubscriptionInCloud(tenant: Pick<Tenant, 'id' | 'plan' | 'subscriptionStatus' | 'monthlyFeeUgx' | 'routerQuota'>): Promise<void> {
+  const path = `tenants/${tenant.id}`;
+  try {
+    await updateDoc(doc(db, 'tenants', tenant.id), {
+      plan: tenant.plan,
+      subscriptionStatus: tenant.subscriptionStatus,
+      monthlyFeeUgx: tenant.monthlyFeeUgx,
+      routerQuota: tenant.routerQuota,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchAdminRegistry(): Promise<AdminRegistryRecord[]> {
+  const path = 'admins';
+  try {
+    const snap = await getDocs(query(collection(db, 'admins'), limit(50)));
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        uid: d.id,
+        email: typeof data.email === 'string' ? data.email : '',
+        label: typeof data.label === 'string' ? data.label : 'SuperAdmin',
+        grantedBy: typeof data.grantedBy === 'string' ? data.grantedBy : '',
+        createdAt:
+          typeof data.createdAt === 'string'
+            ? data.createdAt
+            : data.createdAt?.toDate?.()?.toISOString() || new Date().toISOString(),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function grantAdminRegistryEntry(
+  adminUid: string,
+  email: string,
+  label: string,
+  grantedBy: string,
+): Promise<void> {
+  const cleanUid = adminUid.trim();
+  const path = `admins/${cleanUid}`;
+  try {
+    await setDoc(doc(db, 'admins', cleanUid), {
+      uid: cleanUid,
+      email: email.trim().slice(0, 254),
+      label: (label.trim() || 'SuperAdmin').slice(0, 120),
+      grantedBy: grantedBy.slice(0, 120),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function revokeAdminRegistryEntry(adminUid: string): Promise<void> {
+  const cleanUid = adminUid.trim();
+  const path = `admins/${cleanUid}`;
+  try {
+    await deleteDoc(doc(db, 'admins', cleanUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

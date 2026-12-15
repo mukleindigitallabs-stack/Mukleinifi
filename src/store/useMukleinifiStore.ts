@@ -5,18 +5,24 @@ import { createDefaultTenantSettings, INITIAL_MUKLEINIFI_STORE } from '../data/s
 import { auth, db, googleProvider } from '../firebase';
 import { createRouterSetupCommand as createRouterSetupCommandForUser, getRouterLinkStatus as readRouterLinkStatus, revokeRouterSetupLink as revokeRouterSetupLinkForUser } from '../services/routerLink';
 import {
+  checkIsSuperAdmin,
   ensureUserProfile,
   extractPayoutSettingsRecord,
+  fetchAdminRegistry,
   fetchOperatorTenants,
+  grantAdminRegistryEntry,
   loadTenantWorkspaceFromCloud,
+  revokeAdminRegistryEntry,
   saveTenantToCloud,
   syncTenantSnapshotToCloud,
+  updateTenantSubscriptionInCloud,
   upsertTenantScopedRecord,
 } from '../services/firestoreSync';
 import type {
   AccessPointDevice,
   AccessRoleDefinition,
   ActiveSession,
+  AdminRegistryRecord,
   AuditLog,
   BillingDocument,
   BlockedDevice,
@@ -168,6 +174,9 @@ export function useMukleinifiStore() {
   const [authReady, setAuthReady] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<string | null>(null);
+  const [isSessionSuperAdmin, setIsSessionSuperAdmin] = useState(false);
+  const [adminRegistry, setAdminRegistry] = useState<AdminRegistryRecord[]>([]);
+  const [authRevision, setAuthRevision] = useState(0);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -188,6 +197,8 @@ export function useMukleinifiStore() {
       }
       setStore(INITIAL_MUKLEINIFI_STORE);
       setCurrentUser({ id: '', name: '', email: '', role: 'Owner', tenantId: '' });
+      setIsSessionSuperAdmin(false);
+      setAdminRegistry([]);
       setCloudStatus(null);
       return;
     }
@@ -196,13 +207,22 @@ export function useMukleinifiStore() {
     (async () => {
       try {
         setCloudSyncing(true);
-        const cloudTenants = await fetchOperatorTenants(firebaseUser);
+        const isSuperAdmin = await checkIsSuperAdmin(firebaseUser);
+        if (cancelled) return;
+        setIsSessionSuperAdmin(isSuperAdmin);
+
+        const cloudTenants = await fetchOperatorTenants(firebaseUser, isSuperAdmin);
         if (cancelled) return;
         const defaultTenantId = cloudTenants[0]?.id || currentUser.tenantId || 'pending_setup';
-        await ensureUserProfile(firebaseUser, defaultTenantId);
+        await ensureUserProfile(firebaseUser, defaultTenantId, isSuperAdmin);
         if (cancelled) return;
-        const isSuperAdmin =
-          firebaseUser.email === 'mukleindigitallabs@gmail.com' && firebaseUser.emailVerified;
+
+        if (isSuperAdmin) {
+          const admins = await fetchAdminRegistry().catch(() => [] as AdminRegistryRecord[]);
+          if (!cancelled) setAdminRegistry(admins);
+        } else {
+          setAdminRegistry([]);
+        }
 
         if (cloudTenants.length > 0) {
           const primaryTenant =
@@ -210,7 +230,8 @@ export function useMukleinifiStore() {
           const cloudWorkspace = await loadTenantWorkspaceFromCloud(
             firebaseUser,
             primaryTenant,
-            firebaseUser.uid,
+            primaryTenant.ownerUid || firebaseUser.uid,
+            isSuperAdmin,
           );
           if (cancelled) return;
           setStore((prev) => {
@@ -260,7 +281,7 @@ export function useMukleinifiStore() {
           });
           setCurrentUser({
             id: firebaseUser.uid,
-            name: firebaseUser.displayName || primaryTenant.ownerName,
+            name: firebaseUser.displayName || (isSuperAdmin ? 'Mukula David' : primaryTenant.ownerName),
             email: firebaseUser.email || primaryTenant.email,
             role: isSuperAdmin ? 'SuperAdmin' : 'Owner',
             tenantId: primaryTenant.id,
@@ -274,7 +295,11 @@ export function useMukleinifiStore() {
             role: isSuperAdmin ? 'SuperAdmin' : 'Owner',
             tenantId: prev.tenantId || '',
           }));
-          setCloudStatus('Signed in · create your operator workspace to sync to Firestore');
+          setCloudStatus(
+            isSuperAdmin
+              ? 'Signed in as SuperAdmin · open Super Admin Console or create a tenant workspace'
+              : 'Signed in · create your operator workspace to sync to Firestore',
+          );
         }
       } catch (err) {
         if (!cancelled) {
@@ -287,7 +312,7 @@ export function useMukleinifiStore() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, firebaseUser]);
+  }, [authReady, firebaseUser, authRevision]);
 
   useEffect(() => {
     try {
@@ -305,6 +330,14 @@ export function useMukleinifiStore() {
     }
   }, [currentUser]);
 
+  const resolveTenantOwnerUid = useCallback(
+    (tenantId: string, fallbackUid?: string): string => {
+      const target = store.tenants.find((t) => t.id === tenantId);
+      return target?.ownerUid || fallbackUid || firebaseUser?.uid || auth.currentUser?.uid || '';
+    },
+    [firebaseUser?.uid, store.tenants],
+  );
+
   const appendAudit = useCallback(
     (prev: MukleinifiStore, actor: string, action: string, target: string, tenantId: string): AuditLog[] => {
       const entry: AuditLog = {
@@ -320,20 +353,93 @@ export function useMukleinifiStore() {
     [],
   );
 
-  const switchTenant = useCallback((tenantId: string, asSuperAdmin = false) => {
-    setStore((prev) => {
-      const staffOwner = prev.staff.find((s) => s.tenantId === tenantId) || prev.staff[0];
-      const tenant = prev.tenants.find((t) => t.id === tenantId);
+  const switchTenant = useCallback(
+    async (tenantId: string, asSuperAdmin = false) => {
+      const canActAsSuperAdmin = Boolean(asSuperAdmin && isSessionSuperAdmin);
+      const staffOwner = store.staff.find((s) => s.tenantId === tenantId) || store.staff[0];
+      const tenant = store.tenants.find((t) => t.id === tenantId);
+      const activeUser = firebaseUser || auth.currentUser;
+
       setCurrentUser({
-        id: asSuperAdmin ? 'super_admin' : staffOwner?.id || 'op_user',
-        name: asSuperAdmin ? 'Muklein Super Admin' : tenant?.ownerName || staffOwner?.name || 'Operator Admin',
-        email: asSuperAdmin ? 'mukleindigitallabs@gmail.com' : tenant?.email || 'admin@mukleinifi.ug',
-        role: asSuperAdmin ? 'SuperAdmin' : 'Owner',
+        id: activeUser?.uid || (canActAsSuperAdmin ? 'super_admin' : staffOwner?.id || 'op_user'),
+        name:
+          activeUser?.displayName ||
+          (canActAsSuperAdmin ? 'Mukula David' : tenant?.ownerName || staffOwner?.name || 'Operator Admin'),
+        email:
+          activeUser?.email ||
+          (canActAsSuperAdmin ? 'mukleindigitallabs@gmail.com' : tenant?.email || ''),
+        role: canActAsSuperAdmin ? 'SuperAdmin' : 'Owner',
         tenantId,
       });
-      return prev;
-    });
-  }, []);
+
+      if (activeUser && tenant) {
+        try {
+          setCloudSyncing(true);
+          await ensureUserProfile(activeUser, tenant.id, isSessionSuperAdmin).catch(() => undefined);
+          const cloudWorkspace = await loadTenantWorkspaceFromCloud(
+            activeUser,
+            tenant,
+            tenant.ownerUid || activeUser.uid,
+            isSessionSuperAdmin,
+          );
+          setStore((prev) => {
+            const baseSettings =
+              prev.tenantSettings[tenant.id] || createDefaultTenantSettings(tenant);
+            const cloudPayout = cloudWorkspace.payoutSettings;
+            const mergedTenantSettings = cloudPayout
+              ? {
+                  ...baseSettings,
+                  primaryWithdrawalPhone: cloudPayout.primaryWithdrawalPhone || baseSettings.primaryWithdrawalPhone,
+                  primaryWithdrawalName: cloudPayout.primaryWithdrawalName ?? baseSettings.primaryWithdrawalName,
+                  backupWithdrawalPhone: cloudPayout.backupWithdrawalPhone ?? baseSettings.backupWithdrawalPhone,
+                  backupWithdrawalName: cloudPayout.backupWithdrawalName ?? baseSettings.backupWithdrawalName,
+                  bankAccountConfigured: cloudPayout.bankAccountConfigured,
+                  bankAccountLabel: cloudPayout.bankAccountLabel || baseSettings.bankAccountLabel,
+                  bankName: cloudPayout.bankName ?? baseSettings.bankName,
+                  bankAccountNumber: cloudPayout.bankAccountNumber ?? baseSettings.bankAccountNumber,
+                  bankAccountName: cloudPayout.bankAccountName ?? baseSettings.bankAccountName,
+                  extendGatewayFeeToCustomers: cloudPayout.extendGatewayFeeToCustomers,
+                  allowOnlinePurchases: cloudPayout.allowOnlinePurchases,
+                  mobileMoneyVoucherLength: cloudPayout.mobileMoneyVoucherLength || baseSettings.mobileMoneyVoucherLength,
+                  portalDomainSlug: cloudPayout.portalDomainSlug || baseSettings.portalDomainSlug,
+                }
+              : baseSettings;
+
+            const keepOther = <T extends { tenantId?: string }>(existing: T[], incomingList?: T[]) => [
+              ...existing.filter((item) => item.tenantId !== tenant.id),
+              ...(incomingList || []),
+            ];
+
+            return mergeWithDefaults({
+              ...prev,
+              sites: keepOther(prev.sites, cloudWorkspace.sites),
+              routers: keepOther(prev.routers, cloudWorkspace.routers),
+              packages: keepOther(prev.packages, cloudWorkspace.packages),
+              vouchers: keepOther(prev.vouchers, cloudWorkspace.vouchers),
+              voucherBatches: keepOther(prev.voucherBatches, cloudWorkspace.voucherBatches),
+              customers: keepOther(prev.customers, cloudWorkspace.customers),
+              sessions: keepOther(prev.sessions, cloudWorkspace.sessions),
+              payments: keepOther(prev.payments, cloudWorkspace.payments),
+              withdrawals: keepOther(prev.withdrawals, cloudWorkspace.withdrawals),
+              routerEvents: keepOther(prev.routerEvents, cloudWorkspace.routerEvents),
+              radiusLogs: keepOther(prev.radiusLogs, cloudWorkspace.radiusLogs),
+              staff: keepOther(prev.staff, cloudWorkspace.staff),
+              auditLogs: keepOther(prev.auditLogs, cloudWorkspace.auditLogs),
+              tenantSettings: {
+                ...prev.tenantSettings,
+                [tenant.id]: mergedTenantSettings,
+              },
+            });
+          });
+        } catch (err) {
+          setCloudStatus(err instanceof Error ? err.message : 'Unable to load tenant workspace');
+        } finally {
+          setCloudSyncing(false);
+        }
+      }
+    },
+    [firebaseUser, isSessionSuperAdmin, store.staff, store.tenants],
+  );
 
   const registerOperatorTenantWithObjects = useCallback(
     (input: {
@@ -359,6 +465,7 @@ export function useMukleinifiStore() {
 
       const newTenant: Tenant = {
         id: tenantId,
+        ownerUid: firebaseUser?.uid || auth.currentUser?.uid,
         name: input.businessName.trim(),
         slug: input.businessName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || tenantId,
         ownerName: input.ownerName.trim(),
@@ -430,15 +537,15 @@ export function useMukleinifiStore() {
 
       setCurrentUser({
         id: firebaseUser?.uid || staffId,
-        name: input.ownerName.trim(),
-        email: input.email.trim(),
-        role: 'Owner',
+        name: firebaseUser?.displayName || input.ownerName.trim(),
+        email: firebaseUser?.email || input.email.trim(),
+        role: isSessionSuperAdmin ? 'SuperAdmin' : 'Owner',
         tenantId,
       });
 
       return { newTenant, newSite, newStaff, starterPkg, defaultSettings };
     },
-    [appendAudit, firebaseUser?.uid],
+    [appendAudit, firebaseUser?.displayName, firebaseUser?.email, firebaseUser?.uid, isSessionSuperAdmin],
   );
 
   const registerRouter = useCallback(
@@ -1067,9 +1174,10 @@ export function useMukleinifiStore() {
 
       const activeUser = firebaseUser || auth.currentUser;
       if (activeUser) {
-        void upsertTenantScopedRecord(activeUser, input.tenantId, 'payments', payment, false).catch(() => undefined);
+        const tenantOwnerUid = resolveTenantOwnerUid(input.tenantId, activeUser.uid);
+        void upsertTenantScopedRecord(activeUser, input.tenantId, 'payments', payment, false, tenantOwnerUid).catch(() => undefined);
         if (createdVoucher) {
-          void upsertTenantScopedRecord(activeUser, input.tenantId, 'vouchers', createdVoucher, false).catch(() => undefined);
+          void upsertTenantScopedRecord(activeUser, input.tenantId, 'vouchers', createdVoucher, false, tenantOwnerUid).catch(() => undefined);
         } else if (updatedExistingVoucher) {
           void upsertTenantScopedRecord(
             activeUser,
@@ -1077,6 +1185,7 @@ export function useMukleinifiStore() {
             'vouchers',
             { ...updatedExistingVoucher, paymentId, customerPhone: input.phone.trim(), saleChannel },
             true,
+            tenantOwnerUid,
           ).catch(() => undefined);
         }
         if (nextCustomerRecord) {
@@ -1086,6 +1195,7 @@ export function useMukleinifiStore() {
             'customers',
             nextCustomerRecord,
             Boolean(existingCustomer),
+            tenantOwnerUid,
           ).catch(() => undefined);
         }
       }
@@ -1228,9 +1338,10 @@ export function useMukleinifiStore() {
 
       const activeUser = firebaseUser || auth.currentUser;
       if (activeUser) {
-        void upsertTenantScopedRecord(activeUser, target.tenantId, 'payments', updatedPayment, true).catch(() => undefined);
+        const tenantOwnerUid = resolveTenantOwnerUid(target.tenantId, activeUser.uid);
+        void upsertTenantScopedRecord(activeUser, target.tenantId, 'payments', updatedPayment, true, tenantOwnerUid).catch(() => undefined);
         if (newVoucher) {
-          void upsertTenantScopedRecord(activeUser, target.tenantId, 'vouchers', newVoucher, false).catch(() => undefined);
+          void upsertTenantScopedRecord(activeUser, target.tenantId, 'vouchers', newVoucher, false, tenantOwnerUid).catch(() => undefined);
         } else if (linkedVoucher) {
           void upsertTenantScopedRecord(
             activeUser,
@@ -1238,6 +1349,7 @@ export function useMukleinifiStore() {
             'vouchers',
             { ...linkedVoucher, paymentId: target.id, customerPhone: target.phone, saleChannel: 'Online Sales' },
             true,
+            tenantOwnerUid,
           ).catch(() => undefined);
         }
         if (nextCustomerRecord) {
@@ -1247,6 +1359,7 @@ export function useMukleinifiStore() {
             'customers',
             nextCustomerRecord,
             Boolean(existingCustomer),
+            tenantOwnerUid,
           ).catch(() => undefined);
         }
       }
@@ -1273,9 +1386,10 @@ export function useMukleinifiStore() {
     }));
     const activeUser = firebaseUser || auth.currentUser;
     if (activeUser) {
-      void upsertTenantScopedRecord(activeUser, target.tenantId, 'payments', updated, true).catch(() => undefined);
+      const tenantOwnerUid = resolveTenantOwnerUid(target.tenantId, activeUser.uid);
+      void upsertTenantScopedRecord(activeUser, target.tenantId, 'payments', updated, true, tenantOwnerUid).catch(() => undefined);
     }
-  }, [appendAudit, currentUser.name, firebaseUser, store.payments]);
+  }, [appendAudit, currentUser.name, firebaseUser, resolveTenantOwnerUid, store.payments]);
 
   const checkMobileMoneyPaymentStatus = useCallback(
     async (paymentId: string): Promise<{ status: PaymentRecord['status']; voucherCode: string | null; message: string }> => {
@@ -1290,7 +1404,10 @@ export function useMukleinifiStore() {
         return { status: target.status, voucherCode: target.voucherCode, message: target.statusMessage || 'Payment finalized.' };
       }
 
-      const resp = await fetch(`/v1/payments/status/${encodeURIComponent(target.reference)}`);
+      const extQuery = target.externalTransactionId
+        ? `?externalId=${encodeURIComponent(target.externalTransactionId)}`
+        : '';
+      const resp = await fetch(`/v1/payments/status/${encodeURIComponent(target.reference)}${extQuery}`);
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || data.ok !== true) {
         throw new Error(data.message || 'Unable to check mobile-money payment status.');
@@ -1413,13 +1530,14 @@ export function useMukleinifiStore() {
 
       const activeUser = firebaseUser || auth.currentUser;
       if (activeUser) {
-        void upsertTenantScopedRecord(activeUser, input.tenantId, 'vouchers', updatedVoucher, true).catch(() => undefined);
-        void upsertTenantScopedRecord(activeUser, input.tenantId, 'sessions', newSession, false).catch(() => undefined);
+        const tenantOwnerUid = resolveTenantOwnerUid(input.tenantId, activeUser.uid);
+        void upsertTenantScopedRecord(activeUser, input.tenantId, 'vouchers', updatedVoucher, true, tenantOwnerUid).catch(() => undefined);
+        void upsertTenantScopedRecord(activeUser, input.tenantId, 'sessions', newSession, false, tenantOwnerUid).catch(() => undefined);
       }
 
       return { ok: true as const, session: newSession, pkg, voucher: updatedVoucher };
     },
-    [firebaseUser, store.customers, store.packages, store.routers, store.sessions, store.vouchers],
+    [firebaseUser, resolveTenantOwnerUid, store.customers, store.packages, store.routers, store.sessions, store.vouchers],
   );
 
   // --- New Domain Module Actions ---
@@ -1735,10 +1853,11 @@ export function useMukleinifiStore() {
         ),
       }));
 
-      await upsertTenantScopedRecord(activeUser, input.tenantId, 'withdrawals', rec, false).catch(() => undefined);
+      const tenantOwnerUid = resolveTenantOwnerUid(input.tenantId, activeUser.uid);
+      await upsertTenantScopedRecord(activeUser, input.tenantId, 'withdrawals', rec, false, tenantOwnerUid).catch(() => undefined);
       return rec;
     },
-    [appendAudit, currentUser.name, firebaseUser, store.payments, store.saccoState.transfers, store.tenantSettings, store.tenants, store.withdrawals],
+    [appendAudit, currentUser.name, firebaseUser, resolveTenantOwnerUid, store.payments, store.saccoState.transfers, store.tenantSettings, store.tenants, store.withdrawals],
   );
 
   const refreshWithdrawalStatus = useCallback(
@@ -1749,7 +1868,10 @@ export function useMukleinifiStore() {
       if (!activeUser) throw new Error('Sign in to check withdrawal status.');
 
       const idToken = await activeUser.getIdToken();
-      const resp = await fetch(`/v1/withdrawals/status/${encodeURIComponent(target.reference)}`, {
+      const extQuery = target.externalTransactionId
+        ? `?externalId=${encodeURIComponent(target.externalTransactionId)}`
+        : '';
+      const resp = await fetch(`/v1/withdrawals/status/${encodeURIComponent(target.reference)}${extQuery}`, {
         headers: { Authorization: `Bearer ${idToken}` },
       });
       const data = await resp.json().catch(() => ({}));
@@ -1770,14 +1892,27 @@ export function useMukleinifiStore() {
         processedAt: nextStatus === 'Completed' || nextStatus === 'Failed' ? target.processedAt || nowIso : null,
       };
 
+      const transitioned = target.status === 'Pending' && nextStatus !== 'Pending';
       setStore((prev) => ({
         ...prev,
         withdrawals: prev.withdrawals.map((w) => (w.id === withdrawalId ? updated : w)),
+        auditLogs: transitioned
+          ? appendAudit(
+              prev,
+              'MarzPay Payout Sync',
+              nextStatus === 'Completed'
+                ? 'Automatic payout disbursement settled'
+                : 'Payout disbursement failed (funds restored to withdrawable balance)',
+              `${updated.reference} · UGX ${updated.amountUgx.toLocaleString()}`,
+              updated.tenantId,
+            )
+          : prev.auditLogs,
       }));
-      await upsertTenantScopedRecord(activeUser, target.tenantId, 'withdrawals', updated, true).catch(() => undefined);
+      const tenantOwnerUid = resolveTenantOwnerUid(target.tenantId, activeUser.uid);
+      await upsertTenantScopedRecord(activeUser, target.tenantId, 'withdrawals', updated, true, tenantOwnerUid).catch(() => undefined);
       return updated;
     },
-    [firebaseUser, store.withdrawals],
+    [appendAudit, firebaseUser, resolveTenantOwnerUid, store.withdrawals],
   );
 
   const connectSacco = useCallback((saccoName: string, memberNumber: string) => {
@@ -2029,6 +2164,7 @@ export function useMukleinifiStore() {
 
       const activeUser = firebaseUser || auth.currentUser;
       if (activeUser) {
+        const tenantOwnerUid = resolveTenantOwnerUid(tenantId, activeUser.uid);
         if (nextTenantToSync) {
           void saveTenantToCloud(activeUser, nextTenantToSync).catch(() => undefined);
         }
@@ -2039,11 +2175,12 @@ export function useMukleinifiStore() {
             'payoutSettings',
             extractPayoutSettingsRecord(nextSettingsToSync),
             true,
+            tenantOwnerUid,
           ).catch(() => undefined);
         }
       }
     },
-    [firebaseUser],
+    [firebaseUser, resolveTenantOwnerUid],
   );
 
   const updateAccessRolePermissions = useCallback((roleId: string, permissions: string[]) => {
@@ -2113,6 +2250,7 @@ export function useMukleinifiStore() {
 
   const updateTenantSubscription = useCallback(
     (tenantId: string, plan: SubscriptionPlan, subscriptionStatus: SubscriptionStatus) => {
+      if (!isSessionSuperAdmin) return;
       const planPrices: Record<SubscriptionPlan, { fee: number; quota: number }> = {
         Starter: { fee: 75000, quota: 3 },
         Growth: { fee: 180000, quota: 10 },
@@ -2133,8 +2271,63 @@ export function useMukleinifiStore() {
         ),
         auditLogs: appendAudit(prev, currentUser.name, 'Updated tenant subscription', `${plan} · ${subscriptionStatus}`, tenantId),
       }));
+
+      const activeUser = firebaseUser || auth.currentUser;
+      if (activeUser) {
+        void updateTenantSubscriptionInCloud({
+          id: tenantId,
+          plan,
+          subscriptionStatus,
+          monthlyFeeUgx: planPrices[plan].fee,
+          routerQuota: planPrices[plan].quota,
+        }).catch(() => undefined);
+      }
     },
-    [appendAudit, currentUser.name],
+    [appendAudit, currentUser.name, firebaseUser, isSessionSuperAdmin],
+  );
+
+  const refreshAuthSession = useCallback(async () => {
+    const activeUser = firebaseUser || auth.currentUser;
+    if (!activeUser) return false;
+    await activeUser.reload();
+    await activeUser.getIdToken(true);
+    setAuthRevision((r) => r + 1);
+    return activeUser.emailVerified;
+  }, [firebaseUser]);
+
+  const grantSuperAdmin = useCallback(
+    async (input: { uid: string; email: string; label: string }) => {
+      if (!isSessionSuperAdmin) {
+        throw new Error('Only a verified SuperAdmin can grant admin access.');
+      }
+      const cleanUid = input.uid.trim();
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(cleanUid)) {
+        throw new Error('Enter a valid Firebase UID (letters, numbers, underscore, or hyphen).');
+      }
+      await grantAdminRegistryEntry(
+        cleanUid,
+        input.email.trim() || 'admin@mukleinifi.ug',
+        input.label.trim() || 'SuperAdmin',
+        currentUser.email || currentUser.name || 'SuperAdmin',
+      );
+      const updated = await fetchAdminRegistry();
+      setAdminRegistry(updated);
+    },
+    [currentUser.email, currentUser.name, isSessionSuperAdmin],
+  );
+
+  const revokeSuperAdmin = useCallback(
+    async (uid: string) => {
+      if (!isSessionSuperAdmin) {
+        throw new Error('Only a verified SuperAdmin can revoke admin access.');
+      }
+      if (uid === firebaseUser?.uid) {
+        throw new Error('You cannot revoke your own active SuperAdmin entry.');
+      }
+      await revokeAdminRegistryEntry(uid);
+      setAdminRegistry((prev) => prev.filter((item) => item.uid !== uid));
+    },
+    [firebaseUser?.uid, isSessionSuperAdmin],
   );
 
   const signInWithGoogle = useCallback(async () => {
@@ -2156,6 +2349,8 @@ export function useMukleinifiStore() {
     }
     setStore(INITIAL_MUKLEINIFI_STORE);
     setCurrentUser({ id: '', name: '', email: '', role: 'Owner', tenantId: '' });
+    setIsSessionSuperAdmin(false);
+    setAdminRegistry([]);
     setCloudStatus(null);
   }, []);
 
@@ -2196,12 +2391,13 @@ export function useMukleinifiStore() {
       const activeUser = firebaseUser || auth.currentUser;
       if (!activeUser) return;
       try {
-        await upsertTenantScopedRecord(activeUser, tenantId, sub, record, isUpdate);
+        const tenantOwnerUid = resolveTenantOwnerUid(tenantId, activeUser.uid);
+        await upsertTenantScopedRecord(activeUser, tenantId, sub, record, isUpdate, tenantOwnerUid);
       } catch {
         // Handled via structured handleFirestoreError logging
       }
     },
-    [firebaseUser],
+    [firebaseUser, resolveTenantOwnerUid],
   );
 
   const registerOperatorTenantWithCloud = useCallback(
@@ -2218,19 +2414,21 @@ export function useMukleinifiStore() {
         registerOperatorTenantWithObjects(input);
       const activeUser = firebaseUser || auth.currentUser;
       if (activeUser) {
+        const tenantOwnerUid = newTenant.ownerUid || activeUser.uid;
         void (async () => {
           try {
             await saveTenantToCloud(activeUser, newTenant);
             await Promise.all([
-              upsertTenantScopedRecord(activeUser, newTenant.id, 'sites', newSite, false),
-              upsertTenantScopedRecord(activeUser, newTenant.id, 'staff', newStaff, false),
-              upsertTenantScopedRecord(activeUser, newTenant.id, 'packages', starterPkg, false),
+              upsertTenantScopedRecord(activeUser, newTenant.id, 'sites', newSite, false, tenantOwnerUid),
+              upsertTenantScopedRecord(activeUser, newTenant.id, 'staff', newStaff, false, tenantOwnerUid),
+              upsertTenantScopedRecord(activeUser, newTenant.id, 'packages', starterPkg, false, tenantOwnerUid),
               upsertTenantScopedRecord(
                 activeUser,
                 newTenant.id,
                 'payoutSettings',
                 extractPayoutSettingsRecord(defaultSettings),
                 false,
+                tenantOwnerUid,
               ),
             ]);
           } catch {
@@ -2285,9 +2483,10 @@ export function useMukleinifiStore() {
       routers: prev.routers.map((router) => router.id === routerId ? updatedRouter : router),
     }));
     if (firebaseUser) {
-      void upsertTenantScopedRecord(firebaseUser, target.tenantId, 'routers', updatedRouter, true).catch(() => undefined);
+      const tenantOwnerUid = resolveTenantOwnerUid(target.tenantId, firebaseUser.uid);
+      void upsertTenantScopedRecord(firebaseUser, target.tenantId, 'routers', updatedRouter, true, tenantOwnerUid).catch(() => undefined);
     }
-  }, [firebaseUser, store.routers]);
+  }, [firebaseUser, resolveTenantOwnerUid, store.routers]);
 
   const createPackageWithCloud = useCallback(
     (input: Parameters<typeof createPackage>[0]) => {
@@ -2326,6 +2525,11 @@ export function useMukleinifiStore() {
     authReady,
     cloudSyncing,
     cloudStatus,
+    isSessionSuperAdmin,
+    adminRegistry,
+    refreshAuthSession,
+    grantSuperAdmin,
+    revokeSuperAdmin,
     signInWithGoogle,
     signOutGoogle,
     syncActiveTenantToCloud,

@@ -7,6 +7,7 @@ import {
   Inject,
   Param,
   Post,
+  Query,
   Req,
 } from '@nestjs/common';
 import type { Request } from 'express';
@@ -37,11 +38,11 @@ export class PaymentsController {
   }
 
   @Get('status/:reference')
-  async status(@Param('reference') reference: string) {
+  async status(@Param('reference') reference: string, @Query('externalId') externalId?: string) {
     if (!reference?.trim()) {
       throw new BadRequestException('Payment reference is required.');
     }
-    return this.paymentsService.getCollectionStatus(reference);
+    return this.paymentsService.getCollectionStatus(reference, externalId);
   }
 
   @Post('webhook/:provider')

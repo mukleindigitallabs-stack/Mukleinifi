@@ -66,6 +66,7 @@ import { ReportsView } from './components/ReportsView';
 import { RoutersView } from './components/RoutersView';
 import { SettingsAndAdminView, type SettingsTabId } from './components/SettingsAndAdminView';
 import { Sidebar } from './components/Sidebar';
+import { SuperAdminConsoleView } from './components/SuperAdminConsoleView';
 import { AccessRolesView, SystemUsersView } from './components/SystemAccessViews';
 import {
   ActiveUsersView,
@@ -79,7 +80,8 @@ import {
   PppoeUsersView,
 } from './components/UsersModuleViews';
 import { VouchersView } from './components/VouchersView';
-import { MENU } from './config/sidebarMenu';
+import { MENU, SUPERADMIN_MENU_SECTION, getMenuForRole } from './config/sidebarMenu';
+import { isBootstrapSuperAdminAddress } from './config/superAdmin';
 import { PrivacyProvider, usePrivacy } from './context/PrivacyContext';
 import { createDefaultTenantSettings } from './data/seedData';
 import { useMukleinifiStore } from './store/useMukleinifiStore';
@@ -95,8 +97,12 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
     authReady,
     cloudSyncing,
     cloudStatus,
+    adminRegistry,
     signInWithGoogle,
     signOutGoogle,
+    refreshAuthSession,
+    grantSuperAdmin,
+    revokeSuperAdmin,
     syncActiveTenantToCloud,
     switchTenant,
     registerOperatorTenant,
@@ -167,12 +173,15 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
   } = useMukleinifiStore();
 
   const { hideAmounts, toggleHideAmounts } = usePrivacy();
+  const isSuperAdmin = currentUser.role === 'SuperAdmin';
 
   const [activeId, setActiveId] = useState<string>('dashboard');
   const [sellPackageId, setSellPackageId] = useState<string | undefined>();
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId | undefined>(undefined);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [onboardingCreateTenant, setOnboardingCreateTenant] = useState(false);
+  const [verificationMsg, setVerificationMsg] = useState<string | null>(null);
 
   // Header controls state
   const [globalQuery, setGlobalQuery] = useState('');
@@ -430,12 +439,26 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
     ],
   );
 
+  const roleMenu = useMemo(() => getMenuForRole(currentUser.role), [currentUser.role]);
+
+  useEffect(() => {
+    if (!isSuperAdmin && activeId === 'super-admin') {
+      setActiveId('dashboard');
+    }
+  }, [activeId, isSuperAdmin]);
+
   const activeMenuMeta = useMemo(() => {
-    for (const sec of MENU) {
+    for (const sec of roleMenu) {
       const found = sec.items.find((item) => item.id === activeId);
       if (found) {
         return { item: found, sectionTitle: sec.title || 'Overview' };
       }
+    }
+    if (isSuperAdmin && activeId === 'super-admin') {
+      return {
+        item: SUPERADMIN_MENU_SECTION.items[0],
+        sectionTitle: SUPERADMIN_MENU_SECTION.title || 'Platform Admin',
+      };
     }
     if (activeId === 'portal' || activeId === 'captive-portal') {
       return {
@@ -444,9 +467,13 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
       };
     }
     return { item: MENU[0].items[0], sectionTitle: 'Overview' };
-  }, [activeId]);
+  }, [activeId, isSuperAdmin, roleMenu]);
 
   const handleNavigate = (id: string) => {
+    if (id === 'super-admin' && !isSuperAdmin) {
+      setActiveId('dashboard');
+      return;
+    }
     if (id !== 'settings') {
       setSettingsInitialTab(undefined);
     }
@@ -478,7 +505,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
       targetId: string;
     }> = [];
 
-    for (const sec of MENU) {
+    for (const sec of roleMenu) {
       for (const item of sec.items) {
         if (
           item.label.toLowerCase().includes(q) ||
@@ -549,7 +576,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
     }
 
     return results.slice(0, 10);
-  }, [globalQuery, tenantCustomers, tenantPackages, tenantRouters, tenantVouchers]);
+  }, [globalQuery, roleMenu, tenantCustomers, tenantPackages, tenantRouters, tenantVouchers]);
 
   if (page === 'landing') {
     return <LandingPage onGetStarted={() => onPageChange('account')} />;
@@ -568,6 +595,10 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
         }}
         onLogin={async (email, password) => {
           await signInWithEmailAndPassword(auth, email, password);
+          onPageChange('workspace');
+        }}
+        onGoogleSignIn={async () => {
+          await signInWithGoogle();
           onPageChange('workspace');
         }}
         onResetPassword={(email) => sendPasswordResetEmail(auth, email)}
@@ -601,12 +632,112 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
           await signInWithEmailAndPassword(auth, email, password);
           onPageChange('workspace');
         }}
+        onGoogleSignIn={async () => {
+          await signInWithGoogle();
+          onPageChange('workspace');
+        }}
         onResetPassword={(email) => sendPasswordResetEmail(auth, email)}
       />
     );
   }
 
+  const needsBootstrapVerification =
+    isBootstrapSuperAdminAddress(firebaseUser.email) && !firebaseUser.emailVerified;
+
+  const verificationBanner = needsBootstrapVerification ? (
+    <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <div className="font-semibold">Email verification required for Super Admin privileges</div>
+        <div className="text-amber-800">
+          Verify <span className="font-mono">{firebaseUser.email}</span> (or sign in with Google) so Firestore rules grant full Super Admin access.
+          {verificationMsg ? ` ${verificationMsg}` : ''}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              await sendEmailVerification(firebaseUser);
+              setVerificationMsg('Verification email sent.');
+            } catch (err) {
+              setVerificationMsg(err instanceof Error ? err.message : 'Unable to send verification email.');
+            }
+          }}
+          className="rounded-lg border border-amber-400 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
+        >
+          Resend verification email
+        </button>
+        <button
+          type="button"
+          onClick={async () => {
+            const verified = await refreshAuthSession();
+            setVerificationMsg(
+              verified
+                ? 'Email verified — Super Admin privileges active.'
+                : 'Not verified yet. Open the verification link in your inbox first.',
+            );
+          }}
+          className="rounded-lg bg-amber-900 px-3 py-1.5 font-semibold text-white hover:bg-amber-800"
+        >
+          Refresh Admin Status
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   if (!activeTenant || !activeSettings) {
+    if (isSuperAdmin && !onboardingCreateTenant) {
+      return (
+        <div className="min-h-screen bg-slate-50 text-slate-900">
+          <header className="border-b border-slate-200 bg-white px-4 py-3 sm:px-8">
+            <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-bold text-slate-900">Mukleinifi Platform Super Admin</div>
+                <div className="text-xs text-slate-500">
+                  Signed in as {currentUser.name} ({firebaseUser.email})
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOnboardingCreateTenant(true)}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Create Own Operator Workspace
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void signOutGoogle()}
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  Sign out
+                </button>
+              </div>
+            </div>
+          </header>
+          <main className="mx-auto max-w-7xl px-4 py-6 sm:px-8 space-y-6">
+            {verificationBanner}
+            <SuperAdminConsoleView
+              currentUser={currentUser}
+              allTenants={store.tenants}
+              allRouters={store.routers}
+              allPayments={store.payments}
+              allWithdrawals={store.withdrawals}
+              auditLogs={store.auditLogs}
+              adminRegistry={adminRegistry}
+              onUpdateSubscription={updateTenantSubscription}
+              onSwitchTenant={switchTenant}
+              onCreateOperatorTenant={registerOperatorTenant}
+              onGrantAdmin={grantSuperAdmin}
+              onRevokeAdmin={revokeSuperAdmin}
+              onNavigateToWorkspaceView={handleNavigate}
+            />
+          </main>
+        </div>
+      );
+    }
+
     const handleCreateWorkspace = (e: React.FormEvent) => {
       e.preventDefault();
       setOnboardingError(null);
@@ -626,7 +757,8 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
     };
 
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 gap-4">
+        {verificationBanner && <div className="w-full max-w-lg">{verificationBanner}</div>}
         <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
           <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-4">
             <div>
@@ -635,13 +767,24 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
                 Signed in as {firebaseUser.email}. Set up your ISP or hotspot business to begin.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => void signOutGoogle()}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
-            >
-              Sign out
-            </button>
+            <div className="flex items-center gap-2">
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setOnboardingCreateTenant(false)}
+                  className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+                >
+                  Super Admin Console
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void signOutGoogle()}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Sign out
+              </button>
+            </div>
           </div>
 
           <form onSubmit={handleCreateWorkspace} className="mt-5 space-y-4">
@@ -723,12 +866,16 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
   const avatarInitial =
     (activeTenant.name || currentUser.name || 'M').trim().charAt(0).toUpperCase() || 'M';
 
+  const isInspectingOtherTenant =
+    isSuperAdmin && Boolean(activeTenant.ownerUid) && activeTenant.ownerUid !== firebaseUser.uid;
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
       <Sidebar
         activeId={activeId}
         onNavigate={handleNavigate}
         counts={sidebarCounts}
+        sections={roleMenu}
         mobileOpen={mobileOpen}
         onMobileClose={() => setMobileOpen(false)}
         footer={
@@ -1013,7 +1160,44 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
           </div>
         </header>
 
-        <main className="flex-1 px-4 py-6 sm:px-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 px-4 py-6 sm:px-8 max-w-7xl w-full mx-auto space-y-6">
+          {verificationBanner}
+
+          {isInspectingOtherTenant && activeId !== 'super-admin' && (
+            <div className="flex flex-col gap-2 rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-xs text-teal-950 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <span className="font-semibold">Super Admin inspecting operator:</span>{' '}
+                <span>{activeTenant.name}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleNavigate('super-admin')}
+                className="self-start rounded-lg bg-teal-700 px-3 py-1 font-semibold text-white hover:bg-teal-800 sm:self-auto"
+              >
+                Return to Super Admin Console
+              </button>
+            </div>
+          )}
+
+          {activeId === 'super-admin' && isSuperAdmin && (
+            <SuperAdminConsoleView
+              currentUser={currentUser}
+              activeTenantId={activeTenant.id}
+              allTenants={store.tenants}
+              allRouters={store.routers}
+              allPayments={store.payments}
+              allWithdrawals={store.withdrawals}
+              auditLogs={store.auditLogs}
+              adminRegistry={adminRegistry}
+              onUpdateSubscription={updateTenantSubscription}
+              onSwitchTenant={switchTenant}
+              onCreateOperatorTenant={registerOperatorTenant}
+              onGrantAdmin={grantSuperAdmin}
+              onRevokeAdmin={revokeSuperAdmin}
+              onNavigateToWorkspaceView={handleNavigate}
+            />
+          )}
+
           {activeId === 'dashboard' && (
             <DashboardView
               tenant={activeTenant}
@@ -1403,13 +1587,19 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
               allTenants={store.tenants}
               allRouters={store.routers}
               allPayments={store.payments}
+              allWithdrawals={store.withdrawals}
               sites={tenantSites}
               auditLogs={store.auditLogs}
+              adminRegistry={adminRegistry}
               initialSubTab={settingsInitialTab}
               onUpdateSettings={updateTenantSettings}
               onAddSite={addHotspotSite}
               onUpdateSubscription={updateTenantSubscription}
               onSwitchTenant={switchTenant}
+              onCreateOperatorTenant={registerOperatorTenant}
+              onGrantAdmin={grantSuperAdmin}
+              onRevokeAdmin={revokeSuperAdmin}
+              onNavigateToWorkspaceView={handleNavigate}
               onOpenCaptivePortal={() => handleNavigate('captive-portal')}
             />
           )}

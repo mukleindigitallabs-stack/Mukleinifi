@@ -6,6 +6,7 @@ import {
   Inject,
   Param,
   Post,
+  Query,
 } from '@nestjs/common';
 import { verifyFirebaseBearerToken } from './firebase-auth.util.ts';
 import { PaymentsService, type InitiateWithdrawalDto } from './payments.service.ts';
@@ -27,8 +28,9 @@ export class WithdrawalsController {
   async status(
     @Headers('authorization') authorization: string | undefined,
     @Param('reference') reference: string,
+    @Query('externalId') externalId?: string,
   ) {
     const caller = await verifyFirebaseBearerToken(authorization);
-    return this.paymentsService.getWithdrawalStatus(caller.uid, reference);
+    return this.paymentsService.getWithdrawalStatus(caller.uid, reference, externalId);
   }
 }

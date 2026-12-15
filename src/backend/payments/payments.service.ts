@@ -260,13 +260,24 @@ export class PaymentsService {
     message: string | null;
   } {
     const data = (json.data && typeof json.data === 'object' ? json.data : json) as Record<string, unknown>;
-    const tx = (data.transaction && typeof data.transaction === 'object' ? data.transaction : data) as Record<
-      string,
-      unknown
-    >;
+    const collectionObj =
+      data.collection && typeof data.collection === 'object' ? (data.collection as Record<string, unknown>) : null;
+    const disbursementObj =
+      data.disbursement && typeof data.disbursement === 'object' ? (data.disbursement as Record<string, unknown>) : null;
+    const nestedParent = collectionObj || disbursementObj || data;
+    const tx = (
+      nestedParent.transaction && typeof nestedParent.transaction === 'object'
+        ? nestedParent.transaction
+        : data.transaction && typeof data.transaction === 'object'
+        ? data.transaction
+        : nestedParent
+    ) as Record<string, unknown>;
+
     const uuid =
       typeof tx.uuid === 'string'
         ? tx.uuid
+        : typeof nestedParent.uuid === 'string'
+        ? nestedParent.uuid
         : typeof data.uuid === 'string'
         ? data.uuid
         : typeof json.uuid === 'string'
@@ -275,11 +286,13 @@ export class PaymentsService {
     const reference =
       typeof tx.reference === 'string'
         ? tx.reference
+        : typeof nestedParent.reference === 'string'
+        ? nestedParent.reference
         : typeof data.reference === 'string'
         ? data.reference
         : null;
-    const status = String(tx.status ?? data.status ?? json.status ?? 'pending');
-    const charge = Number(tx.charge ?? data.charge ?? 0) || 0;
+    const status = String(tx.status ?? nestedParent.status ?? data.status ?? json.status ?? 'pending');
+    const charge = Number(tx.charge ?? nestedParent.charge ?? data.charge ?? 0) || 0;
     const message =
       typeof json.message === 'string'
         ? json.message
@@ -287,9 +300,17 @@ export class PaymentsService {
         ? data.message
         : typeof tx.status_reason === 'string'
         ? tx.status_reason
+        : typeof tx.message === 'string'
+        ? tx.message
         : null;
 
     return { uuid, reference, status, charge, message };
+  }
+
+  private sanitizeExternalLookupId(externalId?: string): string | null {
+    const clean = (externalId || '').trim();
+    if (!clean || !/^[a-zA-Z0-9_-]{8,128}$/.test(clean)) return null;
+    return clean;
   }
 
   private async getMtnAccessToken(product: 'collection' | 'disbursement'): Promise<string> {
@@ -629,10 +650,40 @@ export class PaymentsService {
     };
   }
 
-  async getCollectionStatus(reference: string) {
+  async getCollectionStatus(reference: string, fallbackExternalId?: string) {
     const cleanRef = reference.trim();
     const record = this.collections.get(cleanRef);
     if (!record) {
+      const lookupId = this.sanitizeExternalLookupId(fallbackExternalId);
+      if (lookupId && this.isMarzPayConfigured()) {
+        const resp = await fetch(`${this.marzPayBaseUrl()}/transactions/${encodeURIComponent(lookupId)}`, {
+          headers: {
+            Authorization: this.marzPayBasicAuthHeader(),
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (resp.ok) {
+          const json = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+          const parsed = this.extractMarzPayTx(json);
+          const mapped = this.mapMarzPayStatusToCollection(parsed.status);
+          return {
+            ok: true,
+            configured: true,
+            provider: 'marzpay' as const,
+            reference: cleanRef,
+            externalId: parsed.uuid || lookupId,
+            status: mapped,
+            amountUgx: 0,
+            message:
+              mapped === 'Confirmed'
+                ? `MarzPay mobile-money payment confirmed (${parsed.uuid || lookupId}).`
+                : mapped === 'Failed'
+                ? parsed.message || 'Customer cancelled or MarzPay payment failed.'
+                : parsed.message || 'Awaiting customer Mobile Money PIN approval.',
+          };
+        }
+      }
       if (this.isFlutterwaveConfigured()) {
         return this.verifyFlutterwaveCollectionByRef(cleanRef);
       }
@@ -1209,10 +1260,40 @@ export class PaymentsService {
     };
   }
 
-  async getWithdrawalStatus(callerUid: string, reference: string) {
+  async getWithdrawalStatus(callerUid: string, reference: string, fallbackExternalId?: string) {
     const cleanRef = reference.trim();
     const record = this.withdrawals.get(cleanRef);
     if (!record) {
+      const lookupId = this.sanitizeExternalLookupId(fallbackExternalId);
+      if (lookupId && this.isMarzPayConfigured()) {
+        const resp = await fetch(`${this.marzPayBaseUrl()}/transactions/${encodeURIComponent(lookupId)}`, {
+          headers: {
+            Authorization: this.marzPayBasicAuthHeader(),
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (resp.ok) {
+          const json = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+          const parsed = this.extractMarzPayTx(json);
+          const mapped = this.mapMarzPayStatusToWithdrawal(parsed.status);
+          return {
+            ok: true,
+            configured: true,
+            provider: 'marzpay' as const,
+            reference: cleanRef,
+            externalId: parsed.uuid || lookupId,
+            status: mapped,
+            feeUgx: parsed.charge,
+            message:
+              mapped === 'Completed'
+                ? `MarzPay payout settled (${parsed.uuid || lookupId}).`
+                : mapped === 'Failed'
+                ? parsed.message || 'MarzPay payout failed.'
+                : parsed.message || `MarzPay payout ${cleanRef} is being settled.`,
+          };
+        }
+      }
       throw new NotFoundException(`Withdrawal reference ${cleanRef} was not found.`);
     }
     if (record.ownerUid !== callerUid) {

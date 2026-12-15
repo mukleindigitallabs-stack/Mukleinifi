@@ -1377,6 +1377,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
   const [amountUgx, setAmountUgx] = useState('50000');
   const [submitting, setSubmitting] = useState(false);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [autoSyncingPayouts, setAutoSyncingPayouts] = useState(false);
   const [gatewayStatus, setGatewayStatus] = useState<WithdrawalGatewaySummary | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'pending' | 'error'; text: string } | null>(null);
 
@@ -1394,6 +1395,86 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
       cancelled = true;
     };
   }, []);
+
+  const pendingAutoPollTargets = useMemo(
+    () =>
+      withdrawals.filter(
+        (w) =>
+          w.status === 'Pending' &&
+          w.channel !== 'Bank Transfer' &&
+          Boolean(w.externalTransactionId || w.provider),
+      ),
+    [withdrawals],
+  );
+  const pendingTargetsKey = pendingAutoPollTargets.map((w) => w.id).join(',');
+
+  useEffect(() => {
+    if (
+      !gatewayStatus?.disbursements?.anyConfigured ||
+      !onRefreshWithdrawalStatus ||
+      pendingAutoPollTargets.length === 0
+    ) {
+      setAutoSyncingPayouts(false);
+      return;
+    }
+
+    let cancelled = false;
+    let inFlight = false;
+    let attempts = 0;
+    const MAX_ATTEMPTS = 24;
+
+    const pollPending = async () => {
+      if (cancelled || inFlight || attempts >= MAX_ATTEMPTS) return;
+      attempts += 1;
+      inFlight = true;
+      setAutoSyncingPayouts(true);
+      try {
+        for (const item of pendingAutoPollTargets) {
+          if (cancelled) break;
+          const updated = await onRefreshWithdrawalStatus(item.id).catch(() => null);
+          if (!updated || cancelled) continue;
+          if (updated.status === 'Completed') {
+            setFeedback({
+              type: 'success',
+              text:
+                updated.statusMessage ||
+                `Automatic MarzPay payout ${updated.reference} completed (${formatMoney(updated.amountUgx, tenant.currency)} → ${updated.destination}).`,
+            });
+          } else if (updated.status === 'Failed') {
+            setFeedback({
+              type: 'error',
+              text: `${updated.statusMessage || `Payout ${updated.reference} failed.`} Held funds (${formatMoney(updated.amountUgx, tenant.currency)}) have been restored to your withdrawable balance.`,
+            });
+          }
+        }
+      } finally {
+        inFlight = false;
+        if (!cancelled) setAutoSyncingPayouts(false);
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      if (attempts >= MAX_ATTEMPTS) {
+        window.clearInterval(timer);
+        setAutoSyncingPayouts(false);
+        return;
+      }
+      void pollPending();
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      setAutoSyncingPayouts(false);
+    };
+  }, [
+    formatMoney,
+    gatewayStatus?.disbursements?.anyConfigured,
+    onRefreshWithdrawalStatus,
+    pendingAutoPollTargets,
+    pendingTargetsKey,
+    tenant.currency,
+  ]);
 
   const approvedMobileNumbers = useMemo(() => {
     const items: Array<{ label: string; value: string }> = [];
@@ -1572,12 +1653,20 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
       </div>
 
       {gatewayStatus && (
-        <div className={`rounded-xl border px-4 py-3 text-xs ${gatewayStatus.disbursements?.anyConfigured ? 'border-teal-200 bg-teal-50/70 text-teal-900' : 'border-amber-200 bg-amber-50/70 text-amber-900'}`}>
-          {gatewayStatus.disbursements?.marzpayConfigured
-            ? 'MarzPay Mobile Money disbursement is active. Payouts to your approved MTN MoMo or Airtel Money number are sent directly via MarzPay.'
-            : gatewayStatus.disbursements?.anyConfigured
-            ? 'Mobile Money payout gateway is active for approved destinations.'
-            : 'Live Mobile Money payout credentials are not configured yet on the server. Withdrawal requests remain Pending until processed by settlement ops.'}
+        <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-xs ${gatewayStatus.disbursements?.anyConfigured ? 'border-teal-200 bg-teal-50/70 text-teal-900' : 'border-amber-200 bg-amber-50/70 text-amber-900'}`}>
+          <span>
+            {gatewayStatus.disbursements?.marzpayConfigured
+              ? 'Automatic MarzPay disbursement is active. Submitting a withdrawal immediately triggers a Mobile Money payout to your approved MTN MoMo or Airtel Money number.'
+              : gatewayStatus.disbursements?.anyConfigured
+              ? 'Automatic Mobile Money payout gateway is active for approved destinations.'
+              : 'Live Mobile Money payout credentials are not configured yet on the server. Withdrawal requests remain Pending until processed by settlement ops.'}
+          </span>
+          {autoSyncingPayouts && (
+            <span className="inline-flex items-center gap-1.5 font-medium text-teal-800">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>Syncing payout status…</span>
+            </span>
+          )}
         </div>
       )}
 

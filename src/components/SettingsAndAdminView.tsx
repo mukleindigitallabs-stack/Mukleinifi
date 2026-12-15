@@ -35,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AdminRegistryRecord,
   AuditLog,
   HotspotSite,
   MikroTikRouter,
@@ -45,8 +46,9 @@ import type {
   SubscriptionStatus,
   Tenant,
   TenantSettings,
+  WithdrawalRecord,
 } from '../types/mukleinifi';
-import { formatRelativeTime, formatUgx } from '../utils/formatters';
+import { SuperAdminConsoleView } from './SuperAdminConsoleView';
 
 export type SettingsTabId =
   | 'general'
@@ -67,13 +69,27 @@ interface SettingsAndAdminViewProps {
   allTenants: Tenant[];
   allRouters: MikroTikRouter[];
   allPayments: PaymentRecord[];
+  allWithdrawals?: WithdrawalRecord[];
   sites: HotspotSite[];
   auditLogs: AuditLog[];
+  adminRegistry?: AdminRegistryRecord[];
   initialSubTab?: SettingsTabId;
   onUpdateSettings: (tenantId: string, patch: Partial<TenantSettings>) => void;
   onAddSite: (input: { tenantId: string; name: string; location: string; portalTitle: string; supportPhone: string }) => void;
   onUpdateSubscription: (tenantId: string, plan: SubscriptionPlan, status: SubscriptionStatus) => void;
-  onSwitchTenant: (tenantId: string, asSuperAdmin?: boolean) => void;
+  onSwitchTenant: (tenantId: string, asSuperAdmin?: boolean) => Promise<void> | void;
+  onCreateOperatorTenant?: (input: {
+    businessName: string;
+    ownerName: string;
+    email: string;
+    phone: string;
+    city: string;
+    siteName: string;
+    plan: SubscriptionPlan;
+  }) => Tenant;
+  onGrantAdmin?: (input: { uid: string; email: string; label: string }) => Promise<void>;
+  onRevokeAdmin?: (uid: string) => Promise<void>;
+  onNavigateToWorkspaceView?: (viewId: string) => void;
   onOpenCaptivePortal: () => void;
 }
 
@@ -182,17 +198,24 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
   allTenants,
   allRouters,
   allPayments,
+  allWithdrawals = [],
   sites,
   auditLogs,
+  adminRegistry = [],
   initialSubTab,
   onUpdateSettings,
   onAddSite,
   onUpdateSubscription,
   onSwitchTenant,
+  onCreateOperatorTenant,
+  onGrantAdmin,
+  onRevokeAdmin,
+  onNavigateToWorkspaceView,
   onOpenCaptivePortal,
 }) => {
+  const isSuperAdmin = currentUser.role === 'SuperAdmin';
   const [subTab, setSubTab] = useState<SettingsTabId>(initialSubTab || 'general');
-  const [showSuperAdmin, setShowSuperAdmin] = useState(currentUser.role === 'SuperAdmin');
+  const [showSuperAdmin, setShowSuperAdmin] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -243,6 +266,12 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
   const [siteLocation, setSiteLocation] = useState('');
   const [sitePhone, setSitePhone] = useState(activeTenant.phone);
   const [linkTargetId, setLinkTargetId] = useState('');
+
+  useEffect(() => {
+    if (!isSuperAdmin && showSuperAdmin) {
+      setShowSuperAdmin(false);
+    }
+  }, [isSuperAdmin, showSuperAdmin]);
 
   useEffect(() => {
     if (initialSubTab) {
@@ -318,10 +347,6 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
     setLinkTargetId('');
     setSiteModalMode(null);
   };
-
-  const totalMrr = allTenants
-    .filter((t) => t.subscriptionStatus === 'Active')
-    .reduce((s, t) => s + t.monthlyFeeUgx, 0);
 
   const portalDomainUrl = `https://${settings.portalDomainSlug || activeTenant.slug}.mukleinifi.ug`;
   const pppoePortalUrl = `${portalDomainUrl}/subscribe`;
@@ -428,132 +453,43 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
               <span>{savedNotice}</span>
             </span>
           )}
-          <button
-            type="button"
-            onClick={() => setShowSuperAdmin((p) => !p)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold whitespace-nowrap ${
-              showSuperAdmin
-                ? 'border-teal-600 bg-teal-50 text-teal-800'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            <Shield className="h-3.5 w-3.5" />
-            <span>{showSuperAdmin ? 'Back to Settings' : 'Super Admin Panel'}</span>
-          </button>
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => setShowSuperAdmin((p) => !p)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold whitespace-nowrap ${
+                showSuperAdmin
+                  ? 'border-teal-600 bg-teal-50 text-teal-800'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Shield className="h-3.5 w-3.5" />
+              <span>{showSuperAdmin ? 'Back to Settings' : 'Super Admin Panel'}</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {showSuperAdmin ? (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <div className="text-xs font-medium text-slate-500">Registered Operators</div>
-              <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">{allTenants.length}</div>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <div className="text-xs font-medium text-slate-500">Platform MRR</div>
-              <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-                {formatUgx(totalMrr, 'UGX')}
-              </div>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <div className="text-xs font-medium text-slate-500">Total Managed Routers</div>
-              <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">{allRouters.length}</div>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <div className="text-xs font-medium text-slate-500">Gross Hotspot Volume</div>
-              <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-                {formatUgx(allPayments.filter((p) => p.status === 'Confirmed').reduce((s, p) => s + p.amountUgx, 0), 'UGX')}
-              </div>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-slate-200 px-6 py-4">
-              <Shield className="h-4 w-4 text-teal-600" />
-              <h2 className="text-base font-semibold text-slate-900">Operator Tenants &amp; Subscriptions</h2>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-100 text-slate-500">
-                    <th className="px-6 py-3 font-medium">Operator</th>
-                    <th className="px-4 py-3 font-medium">City / Owner</th>
-                    <th className="px-4 py-3 font-medium">Routers</th>
-                    <th className="px-4 py-3 font-medium">Plan</th>
-                    <th className="px-4 py-3 font-medium">Status</th>
-                    <th className="px-6 py-3 font-medium text-right">Workspace</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {allTenants.map((t) => {
-                    const rCount = allRouters.filter((r) => r.tenantId === t.id).length;
-                    return (
-                      <tr key={t.id} className="hover:bg-slate-50/70">
-                        <td className="px-6 py-3.5">
-                          <div className="font-semibold text-slate-900">{t.name}</div>
-                          <div className="text-[11px] text-slate-500">{t.email}</div>
-                        </td>
-                        <td className="px-4 py-3.5 text-slate-700">{t.city} · {t.ownerName}</td>
-                        <td className="px-4 py-3.5 font-mono tabular-nums text-slate-700">{rCount} / {t.routerQuota}</td>
-                        <td className="px-4 py-3.5">
-                          <select
-                            value={t.plan}
-                            onChange={(e) => onUpdateSubscription(t.id, e.target.value as SubscriptionPlan, t.subscriptionStatus)}
-                            className="rounded border border-slate-200 bg-white px-2 py-1 text-xs"
-                          >
-                            <option value="Starter">Starter</option>
-                            <option value="Growth">Growth</option>
-                            <option value="Enterprise">Enterprise</option>
-                          </select>
-                        </td>
-                        <td className="px-4 py-3.5">
-                          <select
-                            value={t.subscriptionStatus}
-                            onChange={(e) => onUpdateSubscription(t.id, t.plan, e.target.value as SubscriptionStatus)}
-                            className="rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium"
-                          >
-                            <option value="Active">Active</option>
-                            <option value="Trial">Trial</option>
-                            <option value="Suspended">Suspended</option>
-                          </select>
-                        </td>
-                        <td className="px-6 py-3.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSwitchTenant(t.id, false);
-                              setShowSuperAdmin(false);
-                            }}
-                            className="text-xs font-semibold text-teal-700 hover:underline"
-                          >
-                            Open Tenant
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-white p-6">
-            <h2 className="text-base font-semibold text-slate-900 mb-3">Platform Audit Logs</h2>
-            <div className="divide-y divide-slate-100">
-              {auditLogs.slice(0, 10).map((log) => (
-                <div key={log.id} className="flex items-center justify-between py-2.5 text-xs">
-                  <div>
-                    <span className="font-semibold text-slate-900">{log.actor}</span>{' '}
-                    <span className="text-slate-600">{log.action}</span>{' '}
-                    <span className="font-mono text-slate-800">({log.target})</span>
-                  </div>
-                  <span className="text-slate-400 tabular-nums">{formatRelativeTime(log.timestamp)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+      {isSuperAdmin && showSuperAdmin ? (
+        <SuperAdminConsoleView
+          currentUser={currentUser}
+          activeTenantId={activeTenant.id}
+          allTenants={allTenants}
+          allRouters={allRouters}
+          allPayments={allPayments}
+          allWithdrawals={allWithdrawals}
+          auditLogs={auditLogs}
+          adminRegistry={adminRegistry}
+          onUpdateSubscription={onUpdateSubscription}
+          onSwitchTenant={onSwitchTenant}
+          onCreateOperatorTenant={onCreateOperatorTenant}
+          onGrantAdmin={onGrantAdmin}
+          onRevokeAdmin={onRevokeAdmin}
+          onNavigateToWorkspaceView={(viewId) => {
+            setShowSuperAdmin(false);
+            onNavigateToWorkspaceView?.(viewId);
+          }}
+        />
       ) : (
         <div className="space-y-6">
           {/* 10 Horizontal Sub-tabs */}
@@ -2496,7 +2432,7 @@ export const SettingsAndAdminView: React.FC<SettingsAndAdminViewProps> = ({
                           <div className="flex items-center gap-3">
                             <button
                               type="button"
-                              onClick={() => onSwitchTenant(lt.id, false)}
+                              onClick={() => void onSwitchTenant(lt.id, isSuperAdmin)}
                               className="font-semibold text-teal-700 hover:underline"
                             >
                               Switch
