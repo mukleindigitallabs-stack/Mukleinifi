@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut, updateProfile, type User } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { createDefaultTenantSettings, INITIAL_MUKLEINIFI_STORE } from '../data/seedData';
 import { auth, db, googleProvider } from '../firebase';
@@ -2295,6 +2295,31 @@ export function useMukleinifiStore() {
     return activeUser.emailVerified;
   }, [firebaseUser]);
 
+  const updateOwnProfile = useCallback(
+    async (displayName: string) => {
+      const clean = displayName.trim().slice(0, 120);
+      if (clean.length < 2) {
+        throw new Error('Display name must be at least 2 characters.');
+      }
+      const activeUser = firebaseUser || auth.currentUser;
+      if (activeUser) {
+        await updateProfile(activeUser, { displayName: clean });
+        await ensureUserProfile(
+          activeUser,
+          currentUser.tenantId || 'pending_setup',
+          isSessionSuperAdmin,
+        ).catch(() => undefined);
+      }
+      await apiFetch('/api/v1/auth/me', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName: clean }),
+      }).catch(() => undefined);
+      setCurrentUser((prev) => ({ ...prev, name: clean }));
+    },
+    [currentUser.tenantId, firebaseUser, isSessionSuperAdmin],
+  );
+
   const grantSuperAdmin = useCallback(
     async (input: { uid: string; email: string; label: string }) => {
       if (!isSessionSuperAdmin) {
@@ -2528,6 +2553,7 @@ export function useMukleinifiStore() {
     isSessionSuperAdmin,
     adminRegistry,
     refreshAuthSession,
+    updateOwnProfile,
     grantSuperAdmin,
     revokeSuperAdmin,
     signInWithGoogle,

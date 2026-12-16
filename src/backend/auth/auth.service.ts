@@ -476,4 +476,23 @@ export class AuthService {
     }
     throw new BadRequestException('Workspace tenantId is required.');
   }
+
+  async updateDisplayName(ctx: AuthenticatedContext, displayName: string): Promise<AuthenticatedContext> {
+    const clean = (displayName || '').trim().slice(0, 120);
+    if (clean.length < 2) {
+      throw new BadRequestException('Display name must be at least 2 characters.');
+    }
+    if (!isPostgresConfigured()) {
+      return { ...ctx, displayName: clean };
+    }
+    const pool = getPool();
+    if (!pool) {
+      return { ...ctx, displayName: clean };
+    }
+    await pool.query(
+      `UPDATE users SET display_name = $2, updated_at = NOW() WHERE id = $1 OR firebase_uid = $1`,
+      [ctx.userId, clean],
+    );
+    return { ...ctx, displayName: clean };
+  }
 }

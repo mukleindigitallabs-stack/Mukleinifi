@@ -81,6 +81,33 @@ describe('API Authorization, Auth Sessions, Packages, Vouchers & Router Connecti
     });
     expect(crossTenant.status).toBe(403);
 
+    // Fetch and update My Profile (/api/v1/auth/me)
+    const meResp = await fetch(`${baseUrl}/api/v1/auth/me`, {
+      headers: { Authorization: `Bearer ${regData.sessionToken}` },
+    });
+    expect(meResp.status).toBe(200);
+    const meJson = (await meResp.json()) as {
+      ok: boolean;
+      user: { email: string; displayName: string; role: string };
+    };
+    expect(meJson.user.email).toBe('operator1@mukleinifi.ug');
+    expect(meJson.user.displayName).toBe('Grace Nabirye');
+
+    const patchMeResp = await fetch(`${baseUrl}/api/v1/auth/me`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regData.sessionToken}`,
+      },
+      body: JSON.stringify({ displayName: 'Grace N. Namukasa' }),
+    });
+    expect(patchMeResp.status).toBe(200);
+    const patchMeJson = (await patchMeResp.json()) as {
+      ok: boolean;
+      user: { displayName: string };
+    };
+    expect(patchMeJson.user.displayName).toBe('Grace N. Namukasa');
+
     // Create package and generate voucher batch
     const pkgResp = await fetch(`${baseUrl}/api/v1/packages`, {
       method: 'POST',

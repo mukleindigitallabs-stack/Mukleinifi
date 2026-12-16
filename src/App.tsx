@@ -65,6 +65,7 @@ import { PaymentsView } from './components/PaymentsView';
 import { ReportsView } from './components/ReportsView';
 import { RoutersView } from './components/RoutersView';
 import { SettingsAndAdminView, type SettingsTabId } from './components/SettingsAndAdminView';
+import { MyProfileView } from './components/MyProfileView';
 import { Sidebar } from './components/Sidebar';
 import { SuperAdminConsoleView } from './components/SuperAdminConsoleView';
 import { AccessRolesView, SystemUsersView } from './components/SystemAccessViews';
@@ -101,6 +102,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
     signInWithGoogle,
     signOutGoogle,
     refreshAuthSession,
+    updateOwnProfile,
     grantSuperAdmin,
     revokeSuperAdmin,
     syncActiveTenantToCloud,
@@ -181,6 +183,7 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [onboardingCreateTenant, setOnboardingCreateTenant] = useState(false);
+  const [showSuperAdminProfile, setShowSuperAdminProfile] = useState(false);
   const [verificationMsg, setVerificationMsg] = useState<string | null>(null);
 
   // Header controls state
@@ -460,6 +463,12 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
         sectionTitle: SUPERADMIN_MENU_SECTION.title || 'Platform Admin',
       };
     }
+    if (activeId === 'profile') {
+      return {
+        item: { id: 'profile', label: 'My Profile', icon: UserRound },
+        sectionTitle: 'Account',
+      };
+    }
     if (activeId === 'portal' || activeId === 'captive-portal') {
       return {
         item: { id: 'captive-portal', label: 'Captive Portal', icon: MENU[0].items[0].icon },
@@ -520,6 +529,16 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
           });
         }
       }
+    }
+
+    if ('my profile'.includes(q) || 'account'.includes(q)) {
+      results.push({
+        key: 'route-profile',
+        title: 'My Profile',
+        subtitle: `${currentUser.name} · Account`,
+        category: 'Page',
+        targetId: 'profile',
+      });
     }
 
     for (const c of tenantCustomers) {
@@ -701,6 +720,14 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => setShowSuperAdminProfile((p) => !p)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <UserRound className="h-3.5 w-3.5 text-slate-500" />
+                  <span>{showSuperAdminProfile ? 'Super Admin Console' : 'My Profile'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setOnboardingCreateTenant(true)}
                   className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
@@ -718,21 +745,36 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
           </header>
           <main className="mx-auto max-w-7xl px-4 py-6 sm:px-8 space-y-6">
             {verificationBanner}
-            <SuperAdminConsoleView
-              currentUser={currentUser}
-              allTenants={store.tenants}
-              allRouters={store.routers}
-              allPayments={store.payments}
-              allWithdrawals={store.withdrawals}
-              auditLogs={store.auditLogs}
-              adminRegistry={adminRegistry}
-              onUpdateSubscription={updateTenantSubscription}
-              onSwitchTenant={switchTenant}
-              onCreateOperatorTenant={registerOperatorTenant}
-              onGrantAdmin={grantSuperAdmin}
-              onRevokeAdmin={revokeSuperAdmin}
-              onNavigateToWorkspaceView={handleNavigate}
-            />
+            {showSuperAdminProfile ? (
+              <MyProfileView
+                currentUser={currentUser}
+                firebaseUser={firebaseUser}
+                activeTenant={null}
+                settings={null}
+                allTenants={store.tenants}
+                cloudStatus={cloudStatus}
+                onUpdateProfile={updateOwnProfile}
+                onRefreshSession={refreshAuthSession}
+                onSignOut={signOutGoogle}
+                onBack={() => setShowSuperAdminProfile(false)}
+              />
+            ) : (
+              <SuperAdminConsoleView
+                currentUser={currentUser}
+                allTenants={store.tenants}
+                allRouters={store.routers}
+                allPayments={store.payments}
+                allWithdrawals={store.withdrawals}
+                auditLogs={store.auditLogs}
+                adminRegistry={adminRegistry}
+                onUpdateSubscription={updateTenantSubscription}
+                onSwitchTenant={switchTenant}
+                onCreateOperatorTenant={registerOperatorTenant}
+                onGrantAdmin={grantSuperAdmin}
+                onRevokeAdmin={revokeSuperAdmin}
+                onNavigateToWorkspaceView={handleNavigate}
+              />
+            )}
           </main>
         </div>
       );
@@ -1076,10 +1118,18 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
                 </button>
 
                 {avatarMenuOpen && (
-                  <div className="absolute right-0 top-full mt-1.5 w-60 rounded-xl border border-slate-200 bg-white p-2 shadow-lg z-30">
+                  <div className="absolute right-0 top-full mt-1.5 w-64 rounded-xl border border-slate-200 bg-white p-2 shadow-lg z-30">
+                    <div className="px-3 py-2 border-b border-slate-100 mb-1">
+                      <div className="truncate text-xs font-semibold text-slate-900">
+                        {firebaseUser.displayName || currentUser.name || 'Operator'}
+                      </div>
+                      <div className="truncate text-[11px] text-slate-500">
+                        {firebaseUser.email || currentUser.email}
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => handleNavigate('settings')}
+                      onClick={() => handleNavigate('profile')}
                       className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
                     >
                       <UserRound className="h-3.5 w-3.5 text-slate-500" />
@@ -1575,6 +1625,26 @@ function AppShell({ page, onPageChange }: { page: AppPage; onPageChange: (page: 
             <InvoicesReceiptsView
               tenant={activeTenant}
               documents={tenantBillingDocs}
+            />
+          )}
+
+          {/* Account Profile */}
+          {activeId === 'profile' && (
+            <MyProfileView
+              currentUser={currentUser}
+              firebaseUser={firebaseUser}
+              activeTenant={activeTenant}
+              settings={activeSettings}
+              allTenants={store.tenants}
+              cloudStatus={cloudStatus}
+              onUpdateProfile={updateOwnProfile}
+              onRefreshSession={refreshAuthSession}
+              onNavigate={handleNavigate}
+              onOpenSecuritySettings={() => {
+                setSettingsInitialTab('security');
+                handleNavigate('settings');
+              }}
+              onSignOut={signOutGoogle}
             />
           )}
 

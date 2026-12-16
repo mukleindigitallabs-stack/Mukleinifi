@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Patch, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
   AuthService,
@@ -82,5 +82,12 @@ export class AuthController {
   async me(@Req() req: Request) {
     const ctx = await this.authService.requireAuth(req);
     return { ok: true, user: ctx };
+  }
+
+  @Patch('me')
+  async updateMe(@Req() req: Request, @Body() body: { displayName?: string }) {
+    const ctx = await this.authService.requireAuth(req);
+    const updated = await this.authService.updateDisplayName(ctx, body?.displayName || '');
+    return { ok: true, user: updated };
   }
 }
