@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { apiFetch } from '../services/apiClient';
 import {
   Building2,
   CheckCircle2,
@@ -93,7 +94,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/v1/payments/gateway-status')
+    apiFetch('/api/v1/payments/gateway-status')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data?.ok) setGatewayStatus(data);
@@ -480,7 +481,7 @@ export const SuperAdminConsoleView: React.FC<SuperAdminConsoleViewProps> = ({
               </span>
             </div>
             <div className="flex items-center justify-between rounded-lg border border-slate-100 px-3.5 py-2.5">
-              <span className="text-slate-600">MTN MoMo &amp; Airtel Voucher Collections</span>
+              <span className="text-slate-600">MarzPay Voucher Collections</span>
               <span className={`font-semibold ${gatewayStatus?.collections?.anyConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
                 {gatewayStatus?.collections?.anyConfigured ? 'Live (Active)' : 'Pending Env Keys'}
               </span>

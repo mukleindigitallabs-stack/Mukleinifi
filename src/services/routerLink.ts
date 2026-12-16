@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
 import { db, firebaseAppConfig } from '../firebase';
+import { apiUrl } from './apiClient';
 import type { MikroTikRouter } from '../types/mukleinifi';
 
 export interface RouterLinkStatus {
@@ -49,7 +50,10 @@ export async function createRouterSetupCommand(
     await setDoc(tokenRef, { ...tokenData, createdAt: now });
   }
 
-  const installerUrl = new URL('/v1/routers/bootstrap.rsc', window.location.origin);
+  const baseTarget = apiUrl('/api/v1/routers/bootstrap.rsc');
+  const installerUrl = baseTarget.startsWith('http')
+    ? new URL(baseTarget)
+    : new URL(baseTarget, window.location.origin);
   installerUrl.searchParams.set('routerId', router.id);
   installerUrl.searchParams.set('tenantId', router.tenantId);
   installerUrl.searchParams.set('ownerUid', tenantOwnerUid);

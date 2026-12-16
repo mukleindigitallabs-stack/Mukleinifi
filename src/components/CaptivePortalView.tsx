@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { apiFetch } from '../services/apiClient';
 import { CheckCircle2, ChevronDown, Copy, ExternalLink, Gift, Loader2, Megaphone, RefreshCw, Search, Smartphone, Star, X } from 'lucide-react';
 import type {
   ActiveSession,
@@ -13,14 +14,12 @@ import type {
   TenantSettings,
   Voucher,
 } from '../types/mukleinifi';
-import { detectUgandaMobileNetwork, formatDataSize, formatDateTime, formatUgx, formatValidity } from '../utils/formatters';
+import { formatDataSize, formatDateTime, formatUgx, formatValidity } from '../utils/formatters';
 
 interface GatewayCapabilitiesResponse {
   primaryProvider: string | null;
   collections?: {
     marzpayConfigured?: boolean;
-    mtnConfigured?: boolean;
-    airtelConfigured?: boolean;
     anyConfigured?: boolean;
   };
 }
@@ -90,7 +89,6 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
       || packages[0]?.id
       || '';
   });
-  const [payMethod, setPayMethod] = useState<'MTN Mobile Money' | 'Airtel Money'>('MTN Mobile Money');
   const [phone, setPhone] = useState('');
   const [buyerName, setBuyerName] = useState('');
   const [purchasing, setPurchasing] = useState(false);
@@ -136,7 +134,7 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/v1/payments/gateway-status')
+    apiFetch('/api/v1/payments/gateway-status')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data?.ok) {
@@ -252,7 +250,7 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
     try {
       const paymentRes = await onPurchasePackage({
         tenantId: tenant.id,
-        method: payMethod,
+        method: 'MarzPay',
         phone,
         customerName: buyerName || 'Mobile Money Guest',
         packageId: pkgId,
@@ -404,23 +402,18 @@ export const CaptivePortalView: React.FC<CaptivePortalViewProps> = ({
                 <div className="flex items-center justify-between text-[10px] font-semibold"><span>Buy {visiblePackages.find((pkg) => pkg.id === selectedPkgId)?.name || 'package'}</span><button type="button" onClick={() => setPortalTab('voucher')} aria-label="Close purchase form"><X className="h-3.5 w-3.5 text-slate-400" /></button></div>
                 <div className="text-[9px] text-slate-400">
                   {gatewayStatus?.collections?.marzpayConfigured
-                    ? 'MarzPay collects for both MTN MoMo & Airtel Money — voucher issues automatically once approved.'
-                    : gatewayStatus?.collections?.anyConfigured
-                    ? 'Instant Mobile Money prompt (MTN MoMo & Airtel Money) — voucher issues automatically once confirmed.'
-                    : 'MarzPay supports both MTN MoMo & Airtel Money once configured; payments remain Pending until verified by the operator.'}
+                    ? 'Powered by MarzPay — enter your phone number to receive a mobile money PIN prompt and automatic voucher.'
+                    : 'MarzPay mobile money will prompt your phone once configured; payments remain Pending until verified by the operator.'}
                 </div>
-                <div className="grid grid-cols-2 gap-2">{(['MTN Mobile Money', 'Airtel Money'] as const).map((method) => <button key={method} type="button" onClick={() => setPayMethod(method)} className={`rounded-md border px-2 py-2 text-[9px] font-semibold ${payMethod === method ? 'border-teal-300 bg-teal-500/20 text-white' : 'border-white/10 text-slate-300'}`}>{method === 'MTN Mobile Money' ? 'MTN MoMo' : 'Airtel Money'}</button>)}</div>
+                <div className="rounded-md border border-teal-300/40 bg-teal-500/15 px-2.5 py-1.5 text-[10px] font-semibold text-teal-100 text-center">
+                  Pay with MarzPay Mobile Money
+                </div>
                 <input
                   type="tel"
                   required
                   value={phone}
-                  onChange={(event) => {
-                    const nextPhone = event.target.value;
-                    setPhone(nextPhone);
-                    const detected = detectUgandaMobileNetwork(nextPhone);
-                    if (detected) setPayMethod(detected);
-                  }}
-                  placeholder="0772 / 0752 or +256 7XX XXX XXX"
+                  onChange={(event) => setPhone(event.target.value)}
+                  placeholder="07XX XXX XXX or +256 7XX XXX XXX"
                   className="w-full rounded-md border border-white/10 bg-black/20 px-3 py-2 text-[10px] text-white placeholder:text-slate-500"
                 />
                 <input type="text" value={buyerName} onChange={(event) => setBuyerName(event.target.value)} placeholder="Name (optional)" className="w-full rounded-md border border-white/10 bg-black/20 px-3 py-2 text-[10px] text-white placeholder:text-slate-500" />

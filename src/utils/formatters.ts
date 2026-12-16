@@ -95,23 +95,3 @@ export function generatePin(length = 4): string {
   }
   return out;
 }
-
-export function detectUgandaMobileNetwork(rawPhone: string): 'MTN Mobile Money' | 'Airtel Money' | null {
-  const digits = rawPhone.replace(/\D/g, '');
-  let local = '';
-  if (digits.startsWith('256') && digits.length >= 5) {
-    local = digits.slice(3);
-  } else if (digits.startsWith('0') && digits.length >= 3) {
-    local = digits.slice(1);
-  } else if (digits.startsWith('7') && digits.length >= 2) {
-    local = digits;
-  }
-  const prefix = local.slice(0, 2);
-  if (prefix === '70' || prefix === '74' || prefix === '75') {
-    return 'Airtel Money';
-  }
-  if (prefix === '76' || prefix === '77' || prefix === '78' || prefix === '79') {
-    return 'MTN Mobile Money';
-  }
-  return null;
-}

@@ -28,7 +28,7 @@ Mukleinifi is being built to help hotspot operators manage Wi-Fi businesses from
 **First development milestone:** voucher generation and reliable MikroTik integration.
 
 ## Proposed technology
-The proposed stack is React/Next.js, Node.js/NestJS, PostgreSQL/Prisma, Redis/BullMQ, MikroTik RouterOS API, optional FreeRADIUS and Docker. Consult the actual source code and issues for the implemented stack; these choices may evolve.
+The proposed stack is React, Node.js/NestJS, Firebase, in-process background jobs, MikroTik RouterOS API, optional FreeRADIUS and Docker. Consult the actual source code and issues for the implemented stack; these choices may evolve.
 
 ## Suggested repository layout
 ```text

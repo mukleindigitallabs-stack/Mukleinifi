@@ -693,7 +693,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                 required
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
-                placeholder="e.g. Paid via Airtel Money but voucher SMS delayed"
+                placeholder="e.g. Paid via MarzPay but voucher SMS delayed"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>

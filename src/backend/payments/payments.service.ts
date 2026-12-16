@@ -2,13 +2,18 @@ import {
   BadGatewayException,
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import crypto from 'node:crypto';
+import { getPool, isPostgresConfigured } from '../../db/index.ts';
+import { generateOpaqueToken } from '../../db/crypto.ts';
+import { PgPaymentLedgerService } from './pg-payment-ledger.service.ts';
 
-export type PaymentGatewayProvider = 'marzpay' | 'mtn_momo' | 'airtel_money' | 'flutterwave';
+export type PaymentGatewayProvider = 'marzpay';
 
 export interface InitiatePaymentDto {
   method?: string;
@@ -22,7 +27,7 @@ export interface InitiatePaymentDto {
 
 export interface InitiateWithdrawalDto {
   tenantId: string;
-  channel: 'MTN Mobile Money' | 'Airtel Money' | 'Bank Transfer';
+  channel: 'MarzPay' | 'Bank Transfer';
   destination: string;
   amountUgx: number;
   beneficiaryName?: string;
@@ -36,7 +41,7 @@ interface CollectionTrackingRecord {
   externalId: string | null;
   provider: PaymentGatewayProvider | null;
   configured: boolean;
-  method: 'MTN Mobile Money' | 'Airtel Money';
+  method: 'MarzPay';
   phone: string;
   amountUgx: number;
   packageId: string;
@@ -56,7 +61,7 @@ interface WithdrawalTrackingRecord {
   configured: boolean;
   ownerUid: string;
   tenantId: string;
-  channel: 'MTN Mobile Money' | 'Airtel Money' | 'Bank Transfer';
+  channel: 'MarzPay' | 'Bank Transfer';
   destination: string;
   amountUgx: number;
   feeUgx: number;
@@ -80,6 +85,8 @@ export class PaymentsService {
   private readonly withdrawals = new Map<string, WithdrawalTrackingRecord>();
   private readonly withdrawalIdempotency = new Map<string, string>();
 
+  constructor(@Optional() @Inject(PgPaymentLedgerService) private readonly pgLedger?: PgPaymentLedgerService) {}
+
   private marzPayBaseUrl(): string {
     return (process.env.MARZPAY_BASE_URL || 'https://wallet.wearemarz.com/api/v1').replace(/\/+$/, '');
   }
@@ -100,72 +107,23 @@ export class PaymentsService {
     return undefined;
   }
 
-  private mtnBaseUrl(): string {
-    return (process.env.MOMO_BASE_URL || 'https://sandbox.momodeveloper.mtn.com').replace(/\/+$/, '');
-  }
-
-  private mtnTargetEnv(): string {
-    return (process.env.MOMO_TARGET_ENV || 'sandbox').trim();
-  }
-
-  private airtelBaseUrl(): string {
-    return process.env.AIRTEL_ENV === 'production'
-      ? 'https://openapi.airtel.africa'
-      : 'https://openapiuat.airtel.africa';
-  }
-
   private isMarzPayConfigured(): boolean {
     return Boolean(process.env.MARZPAY_API_KEY?.trim() && process.env.MARZPAY_API_SECRET?.trim());
   }
 
-  private isFlutterwaveConfigured(): boolean {
-    return Boolean(process.env.FLW_SECRET_KEY?.trim());
-  }
-
-  private isMtnCollectionConfigured(): boolean {
-    return Boolean(
-      process.env.MOMO_COLLECTION_SUBSCRIPTION_KEY?.trim() &&
-        process.env.MOMO_COLLECTION_API_USER?.trim() &&
-        process.env.MOMO_COLLECTION_API_KEY?.trim(),
-    );
-  }
-
-  private isMtnDisbursementConfigured(): boolean {
-    return Boolean(
-      process.env.MOMO_DISBURSEMENT_SUBSCRIPTION_KEY?.trim() &&
-        process.env.MOMO_DISBURSEMENT_API_USER?.trim() &&
-        process.env.MOMO_DISBURSEMENT_API_KEY?.trim(),
-    );
-  }
-
-  private isAirtelConfigured(): boolean {
-    return Boolean(process.env.AIRTEL_CLIENT_ID?.trim() && process.env.AIRTEL_CLIENT_SECRET?.trim());
-  }
-
   getGatewayCapabilities() {
     const marzpay = this.isMarzPayConfigured();
-    const flw = this.isFlutterwaveConfigured();
-    const mtnCol = this.isMtnCollectionConfigured();
-    const mtnDisb = this.isMtnDisbursementConfigured();
-    const airtel = this.isAirtelConfigured();
 
     return {
       ok: true,
-      primaryProvider: marzpay ? 'marzpay' : flw ? 'flutterwave' : mtnCol || airtel ? 'direct_telco' : null,
+      primaryProvider: marzpay ? 'marzpay' : null,
       collections: {
         marzpayConfigured: marzpay,
-        mtnConfigured: marzpay || mtnCol || flw,
-        airtelConfigured: marzpay || airtel || flw,
-        flutterwaveConfigured: flw,
-        anyConfigured: marzpay || mtnCol || airtel || flw,
+        anyConfigured: marzpay,
       },
       disbursements: {
         marzpayConfigured: marzpay,
-        mtnConfigured: marzpay || mtnDisb || flw,
-        airtelConfigured: marzpay || airtel || flw,
-        bankConfigured: flw,
-        flutterwaveConfigured: flw,
-        anyConfigured: marzpay || mtnDisb || airtel || flw,
+        anyConfigured: marzpay,
       },
     };
   }
@@ -190,52 +148,6 @@ export class PaymentsService {
       local: `0${digits.slice(3)}`,
       e164: `+${digits}`,
     };
-  }
-
-  private detectUgandaNetwork(msisdn: string): 'MTN Mobile Money' | 'Airtel Money' | null {
-    // 25670X, 25674X, 25675X -> Airtel Uganda; 25676X, 25677X, 25678X, 25679X -> MTN Uganda
-    const prefix = msisdn.slice(3, 5);
-    if (prefix === '70' || prefix === '74' || prefix === '75') {
-      return 'Airtel Money';
-    }
-    if (prefix === '76' || prefix === '77' || prefix === '78' || prefix === '79') {
-      return 'MTN Mobile Money';
-    }
-    return null;
-  }
-
-  private selectCollectionProvider(method: 'MTN Mobile Money' | 'Airtel Money'): PaymentGatewayProvider | null {
-    if (this.isMarzPayConfigured()) {
-      return 'marzpay';
-    }
-    if (method === 'MTN Mobile Money' && this.isMtnCollectionConfigured()) {
-      return 'mtn_momo';
-    }
-    if (method === 'Airtel Money' && this.isAirtelConfigured()) {
-      return 'airtel_money';
-    }
-    if (this.isFlutterwaveConfigured()) {
-      return 'flutterwave';
-    }
-    return null;
-  }
-
-  private selectDisbursementProvider(
-    channel: 'MTN Mobile Money' | 'Airtel Money' | 'Bank Transfer',
-  ): PaymentGatewayProvider | null {
-    if (channel !== 'Bank Transfer' && this.isMarzPayConfigured()) {
-      return 'marzpay';
-    }
-    if (channel === 'MTN Mobile Money' && this.isMtnDisbursementConfigured()) {
-      return 'mtn_momo';
-    }
-    if (channel === 'Airtel Money' && this.isAirtelConfigured()) {
-      return 'airtel_money';
-    }
-    if (this.isFlutterwaveConfigured()) {
-      return 'flutterwave';
-    }
-    return null;
   }
 
   private mapMarzPayStatusToCollection(rawStatus: unknown): 'Pending' | 'Confirmed' | 'Failed' {
@@ -313,85 +225,17 @@ export class PaymentsService {
     return clean;
   }
 
-  private async getMtnAccessToken(product: 'collection' | 'disbursement'): Promise<string> {
-    const subKey =
-      product === 'collection'
-        ? process.env.MOMO_COLLECTION_SUBSCRIPTION_KEY!.trim()
-        : process.env.MOMO_DISBURSEMENT_SUBSCRIPTION_KEY!.trim();
-    const apiUser =
-      product === 'collection'
-        ? process.env.MOMO_COLLECTION_API_USER!.trim()
-        : process.env.MOMO_DISBURSEMENT_API_USER!.trim();
-    const apiKey =
-      product === 'collection'
-        ? process.env.MOMO_COLLECTION_API_KEY!.trim()
-        : process.env.MOMO_DISBURSEMENT_API_KEY!.trim();
-
-    const basic = Buffer.from(`${apiUser}:${apiKey}`).toString('base64');
-    const resp = await fetch(`${this.mtnBaseUrl()}/${product}/token/`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${basic}`,
-        'Ocp-Apim-Subscription-Key': subKey,
-      },
-      signal: AbortSignal.timeout(12000),
-    });
-
-    if (!resp.ok) {
-      throw new BadGatewayException(`MTN MoMo authentication failed (${resp.status}). Check MTN API credentials.`);
-    }
-    const json = (await resp.json()) as { access_token?: string };
-    if (!json.access_token) {
-      throw new BadGatewayException('MTN MoMo authentication did not return an access token.');
-    }
-    return json.access_token;
-  }
-
-  private async getAirtelAccessToken(): Promise<string> {
-    const resp = await fetch(`${this.airtelBaseUrl()}/auth/oauth2/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: '*/*' },
-      body: JSON.stringify({
-        client_id: process.env.AIRTEL_CLIENT_ID!.trim(),
-        client_secret: process.env.AIRTEL_CLIENT_SECRET!.trim(),
-        grant_type: 'client_credentials',
-      }),
-      signal: AbortSignal.timeout(12000),
-    });
-    if (!resp.ok) {
-      throw new BadGatewayException(`Airtel Money authentication failed (${resp.status}). Check Airtel API credentials.`);
-    }
-    const json = (await resp.json()) as { access_token?: string };
-    if (!json.access_token) {
-      throw new BadGatewayException('Airtel Money authentication did not return an access token.');
-    }
-    return json.access_token;
-  }
-
   async initiateMobileMoney(body: InitiatePaymentDto) {
     const phone = this.normalizeUgandaMsisdn(body.phone);
-    const detected = this.detectUgandaNetwork(phone.msisdn);
-    const requestedMethod =
-      body.method === 'Airtel Money'
-        ? 'Airtel Money'
-        : body.method === 'MTN Mobile Money'
-        ? 'MTN Mobile Money'
-        : body.method === 'Mobile Money'
-        ? detected || 'MTN Mobile Money'
-        : null;
-    if (!requestedMethod) {
-      throw new BadRequestException('Choose MTN Mobile Money, Airtel Money, or Mobile Money.');
+    if (body.method !== 'MarzPay' && body.method !== 'Mobile Money') {
+      throw new BadRequestException('Choose MarzPay for mobile-money payments.');
     }
+    const method: 'MarzPay' = 'MarzPay';
 
     const amountUgx = Math.round(Number(body.amountUgx));
     if (!Number.isFinite(amountUgx) || amountUgx < 100 || amountUgx > 50_000_000) {
       throw new BadRequestException('Amount must be between UGX 100 and UGX 50,000,000.');
     }
-
-    // MarzPay processes both MTN MoMo and Airtel Money via one API; align the network label with the MSISDN prefix
-    const provider = this.selectCollectionProvider(requestedMethod);
-    const method: 'MTN Mobile Money' | 'Airtel Money' =
-      provider === 'marzpay' || provider === null ? detected || requestedMethod : requestedMethod;
 
     const idempotencyKey = body.idempotencyKey?.trim();
     if (idempotencyKey) {
@@ -413,12 +257,11 @@ export class PaymentsService {
       }
     }
 
-    const prefix = method === 'Airtel Money' ? 'AIRTEL-UG' : 'MOMO-UG';
-    const reference = `${prefix}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const reference = `MARZPAY-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     const providerReference = crypto.randomUUID();
     const nowIso = new Date().toISOString();
 
-    if (!provider) {
+    if (!this.isMarzPayConfigured()) {
       const record: CollectionTrackingRecord = {
         reference,
         providerReference,
@@ -438,6 +281,19 @@ export class PaymentsService {
       };
       this.collections.set(reference, record);
       if (idempotencyKey) this.collectionIdempotency.set(idempotencyKey, reference);
+      if (isPostgresConfigured() && this.pgLedger) {
+        await this.pgLedger.savePendingPayment({
+          tenantId: record.tenantId,
+          packageId: record.packageId,
+          reference,
+          providerTxId: providerReference,
+          method,
+          phone: phone.e164,
+          customerName: body.customerName,
+          amountUgx,
+          idempotencyKey,
+        }).catch(() => undefined);
+      }
 
       return {
         ok: true,
@@ -452,175 +308,57 @@ export class PaymentsService {
       };
     }
 
-    let externalId: string | null = null;
-    let status: 'Pending' | 'Confirmed' | 'Failed' = 'Pending';
-    let paymentLink: string | undefined;
-    let message = `Approve the ${method} prompt sent to ${phone.e164} by entering your PIN.`;
-
-    if (provider === 'marzpay') {
-      const callbackUrl = this.marzPayCallbackUrl();
-      const resp = await fetch(`${this.marzPayBaseUrl()}/collect-money`, {
-        method: 'POST',
-        headers: {
-          Authorization: this.marzPayBasicAuthHeader(),
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          amount: amountUgx,
-          phone_number: phone.e164,
-          country: 'UG',
-          reference: providerReference,
-          method: 'mobile_money',
-          description: `Mukleinifi Wi-Fi voucher (${reference})`.slice(0, 255),
-          ...(callbackUrl ? { callback_url: callbackUrl } : {}),
-          metadata: [
-            { key: 'mukleinifi_ref', value: reference },
-            { key: 'tenant_id', value: body.tenantId?.trim() || 'default' },
-            { key: 'package_id', value: body.packageId.trim() },
-          ],
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-
-      const json = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
-      const parsed = this.extractMarzPayTx(json);
-      if (!resp.ok || json.status === 'error' || json.success === false) {
-        throw new BadGatewayException(
-          parsed.message || `MarzPay rejected mobile-money collection (${resp.status}).`,
-        );
-      }
-      externalId = parsed.uuid || providerReference;
-      status = this.mapMarzPayStatusToCollection(parsed.status);
-      if (status === 'Confirmed') {
-        message = parsed.message || 'MarzPay payment confirmed.';
-      } else if (status === 'Failed') {
-        throw new BadGatewayException(parsed.message || 'MarzPay mobile-money prompt failed.');
-      } else {
-        message = parsed.message || `Check ${phone.e164} and enter your ${method} PIN to approve UGX ${amountUgx.toLocaleString()}.`;
-      }
-    } else if (provider === 'mtn_momo') {
-      const uuid = providerReference;
-      const token = await this.getMtnAccessToken('collection');
-      const targetEnv = this.mtnTargetEnv();
-      const currency = targetEnv === 'sandbox' ? 'EUR' : 'UGX';
-      const headers: Record<string, string> = {
-        Authorization: `Bearer ${token}`,
-        'X-Reference-Id': uuid,
-        'X-Target-Environment': targetEnv,
-        'Ocp-Apim-Subscription-Key': process.env.MOMO_COLLECTION_SUBSCRIPTION_KEY!.trim(),
+    const callbackUrl = this.marzPayCallbackUrl();
+    const resp = await fetch(`${this.marzPayBaseUrl()}/collect-money`, {
+      method: 'POST',
+      headers: {
+        Authorization: this.marzPayBasicAuthHeader(),
         'Content-Type': 'application/json',
-      };
-      if (process.env.MOMO_CALLBACK_URL?.trim()) {
-        headers['X-Callback-Url'] = process.env.MOMO_CALLBACK_URL.trim();
-      }
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        amount: amountUgx,
+        phone_number: phone.e164,
+        country: 'UG',
+        reference: providerReference,
+        method: 'mobile_money',
+        description: `Mukleinifi Wi-Fi voucher (${reference})`.slice(0, 255),
+        ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+        metadata: [
+          { key: 'mukleinifi_ref', value: reference },
+          { key: 'tenant_id', value: body.tenantId?.trim() || 'default' },
+          { key: 'package_id', value: body.packageId.trim() },
+        ],
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
 
-      const resp = await fetch(`${this.mtnBaseUrl()}/collection/v1_0/requesttopay`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          amount: String(amountUgx),
-          currency,
-          externalId: reference,
-          payer: { partyIdType: 'MSISDN', partyId: phone.msisdn },
-          payerMessage: `Wi-Fi voucher (${reference})`,
-          payeeNote: `Mukleinifi hotspot package ${body.packageId}`,
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
+    const json = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsed = this.extractMarzPayTx(json);
+    if (!resp.ok || json.status === 'error' || json.success === false) {
+      throw new BadGatewayException(
+        parsed.message || `MarzPay rejected mobile-money collection (${resp.status}).`,
+      );
+    }
 
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => '');
-        throw new BadGatewayException(
-          `MTN MoMo rejected the payment prompt (${resp.status}). ${errText.slice(0, 140)}`.trim(),
-        );
-      }
-      externalId = uuid;
-    } else if (provider === 'airtel_money') {
-      const token = await this.getAirtelAccessToken();
-      const resp = await fetch(`${this.airtelBaseUrl()}/merchant/v1/payments/`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          Accept: '*/*',
-          'X-Country': 'UG',
-          'X-Currency': 'UGX',
-        },
-        body: JSON.stringify({
-          reference,
-          subscriber: {
-            country: 'UG',
-            currency: 'UGX',
-            msisdn: phone.msisdn.slice(3),
-          },
-          transaction: {
-            amount: amountUgx,
-            country: 'UG',
-            currency: 'UGX',
-            id: reference,
-          },
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-      const json = (await resp.json().catch(() => ({}))) as {
-        data?: { transaction?: { id?: string; status?: string } };
-        status?: { message?: string; success?: boolean };
-      };
-      if (!resp.ok || json.status?.success === false) {
-        throw new BadGatewayException(json.status?.message || `Airtel Money rejected the prompt (${resp.status}).`);
-      }
-      externalId = json.data?.transaction?.id || reference;
-      if (json.data?.transaction?.status === 'TS') {
-        status = 'Confirmed';
-        message = 'Airtel Money payment confirmed.';
-      }
-    } else if (provider === 'flutterwave') {
-      const network = method === 'Airtel Money' ? 'AIRTEL' : 'MTN';
-      const resp = await fetch('https://api.flutterwave.com/v3/charges?type=mobile_money_uganda', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${process.env.FLW_SECRET_KEY!.trim()}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          tx_ref: reference,
-          amount: amountUgx,
-          currency: 'UGX',
-          network,
-          email: 'hotspot-guest@mukleinifi.ug',
-          phone_number: phone.msisdn,
-          fullname: body.customerName?.trim() || 'Hotspot Customer',
-          redirect_url: process.env.APP_URL?.trim() || undefined,
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-      const json = (await resp.json().catch(() => ({}))) as {
-        status?: string;
-        message?: string;
-        data?: { id?: number | string; status?: string };
-        meta?: { authorization?: { redirect?: string; instruction?: string } };
-      };
-
-      if (!resp.ok || json.status !== 'success') {
-        throw new BadGatewayException(json.message || `Mobile-money gateway declined charge (${resp.status}).`);
-      }
-      externalId = json.data?.id ? String(json.data.id) : reference;
-      paymentLink = json.meta?.authorization?.redirect;
-      if (json.meta?.authorization?.instruction) {
-        message = json.meta.authorization.instruction;
-      }
-      if (json.data?.status === 'successful') {
-        status = 'Confirmed';
-        message = 'Mobile-money payment confirmed.';
-      }
+    const externalId = parsed.uuid || providerReference;
+    const status = this.mapMarzPayStatusToCollection(parsed.status);
+    let message: string;
+    if (status === 'Confirmed') {
+      message = parsed.message || 'MarzPay payment confirmed.';
+    } else if (status === 'Failed') {
+      throw new BadGatewayException(parsed.message || 'MarzPay mobile-money prompt failed.');
+    } else {
+      message =
+        parsed.message ||
+        `Check ${phone.e164} and enter your Mobile Money PIN to approve UGX ${amountUgx.toLocaleString()} via MarzPay.`;
     }
 
     const record: CollectionTrackingRecord = {
       reference,
       providerReference,
       externalId,
-      provider,
+      provider: 'marzpay',
       configured: true,
       method,
       phone: phone.e164,
@@ -629,23 +367,35 @@ export class PaymentsService {
       tenantId: body.tenantId?.trim() || 'default',
       status,
       message,
-      paymentLink,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
     this.collections.set(reference, record);
     if (idempotencyKey) this.collectionIdempotency.set(idempotencyKey, reference);
+    if (isPostgresConfigured() && this.pgLedger) {
+      await this.pgLedger.savePendingPayment({
+        tenantId: record.tenantId,
+        packageId: record.packageId,
+        reference,
+        providerTxId: externalId,
+        method,
+        phone: phone.e164,
+        customerName: body.customerName,
+        amountUgx,
+        idempotencyKey,
+        providerPayload: json,
+      }).catch(() => undefined);
+    }
 
     return {
       ok: true,
       configured: true,
-      provider,
+      provider: 'marzpay' as const,
       method,
       reference,
       externalId,
       status,
       amountUgx,
-      paymentLink,
       message,
     };
   }
@@ -677,15 +427,12 @@ export class PaymentsService {
             amountUgx: 0,
             message:
               mapped === 'Confirmed'
-                ? `MarzPay mobile-money payment confirmed (${parsed.uuid || lookupId}).`
+                ? `MarzPay payment confirmed (${parsed.uuid || lookupId}).`
                 : mapped === 'Failed'
                 ? parsed.message || 'Customer cancelled or MarzPay payment failed.'
                 : parsed.message || 'Awaiting customer Mobile Money PIN approval.',
           };
         }
-      }
-      if (this.isFlutterwaveConfigured()) {
-        return this.verifyFlutterwaveCollectionByRef(cleanRef);
       }
       throw new NotFoundException(`Payment reference ${cleanRef} was not found.`);
     }
@@ -703,83 +450,24 @@ export class PaymentsService {
       };
     }
 
-    if (record.provider === 'marzpay') {
-      const lookupId = record.externalId || record.providerReference;
-      const resp = await fetch(`${this.marzPayBaseUrl()}/transactions/${encodeURIComponent(lookupId)}`, {
-        headers: {
-          Authorization: this.marzPayBasicAuthHeader(),
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(12000),
-      });
-      if (resp.ok) {
-        const json = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
-        const parsed = this.extractMarzPayTx(json);
-        record.status = this.mapMarzPayStatusToCollection(parsed.status);
-        if (parsed.uuid) record.externalId = parsed.uuid;
-        if (record.status === 'Confirmed') {
-          record.message = `MarzPay mobile-money payment confirmed (${record.externalId || lookupId}).`;
-        } else if (record.status === 'Failed') {
-          record.message = parsed.message || 'Customer cancelled or MarzPay payment failed.';
-        }
-        record.updatedAt = new Date().toISOString();
+    const lookupId = record.externalId || record.providerReference;
+    const resp = await fetch(`${this.marzPayBaseUrl()}/transactions/${encodeURIComponent(lookupId)}`, {
+      headers: {
+        Authorization: this.marzPayBasicAuthHeader(),
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (resp.ok) {
+      const json = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+      const parsed = this.extractMarzPayTx(json);
+      record.status = this.mapMarzPayStatusToCollection(parsed.status);
+      if (parsed.uuid) record.externalId = parsed.uuid;
+      if (record.status === 'Confirmed') {
+        record.message = `MarzPay payment confirmed (${record.externalId || lookupId}).`;
+      } else if (record.status === 'Failed') {
+        record.message = parsed.message || 'Customer cancelled or MarzPay payment failed.';
       }
-    } else if (record.provider === 'mtn_momo' && record.externalId) {
-      const token = await this.getMtnAccessToken('collection');
-      const resp = await fetch(
-        `${this.mtnBaseUrl()}/collection/v1_0/requesttopay/${encodeURIComponent(record.externalId)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'X-Target-Environment': this.mtnTargetEnv(),
-            'Ocp-Apim-Subscription-Key': process.env.MOMO_COLLECTION_SUBSCRIPTION_KEY!.trim(),
-          },
-          signal: AbortSignal.timeout(12000),
-        },
-      );
-      if (resp.ok) {
-        const json = (await resp.json()) as { status?: string; reason?: string; financialTransactionId?: string };
-        const mtnStatus = (json.status || '').toUpperCase();
-        if (mtnStatus === 'SUCCESSFUL') {
-          record.status = 'Confirmed';
-          record.message = `MTN MoMo payment confirmed (${json.financialTransactionId || record.externalId}).`;
-        } else if (mtnStatus === 'FAILED' || mtnStatus === 'REJECTED' || mtnStatus === 'TIMEOUT') {
-          record.status = 'Failed';
-          record.message = json.reason ? `MTN MoMo payment failed: ${json.reason}` : 'MTN MoMo payment failed or timed out.';
-        }
-        record.updatedAt = new Date().toISOString();
-      }
-    } else if (record.provider === 'airtel_money') {
-      const token = await this.getAirtelAccessToken();
-      const txId = record.externalId || record.reference;
-      const resp = await fetch(`${this.airtelBaseUrl()}/standard/v1/payments/${encodeURIComponent(txId)}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: '*/*',
-          'X-Country': 'UG',
-          'X-Currency': 'UGX',
-        },
-        signal: AbortSignal.timeout(12000),
-      });
-      if (resp.ok) {
-        const json = (await resp.json()) as {
-          data?: { transaction?: { status?: string; message?: string; airtel_money_id?: string } };
-        };
-        const st = json.data?.transaction?.status;
-        if (st === 'TS') {
-          record.status = 'Confirmed';
-          record.message = `Airtel Money payment confirmed (${json.data?.transaction?.airtel_money_id || txId}).`;
-        } else if (st === 'TF') {
-          record.status = 'Failed';
-          record.message = json.data?.transaction?.message || 'Airtel Money payment failed.';
-        }
-        record.updatedAt = new Date().toISOString();
-      }
-    } else if (record.provider === 'flutterwave') {
-      const verified = await this.verifyFlutterwaveCollectionByRef(record.reference, record.amountUgx);
-      record.status = verified.status;
-      record.message = verified.message;
-      record.externalId = verified.externalId || record.externalId;
       record.updatedAt = new Date().toISOString();
     }
 
@@ -795,202 +483,120 @@ export class PaymentsService {
     };
   }
 
-  private async verifyFlutterwaveCollectionByRef(reference: string, expectedAmountUgx?: number) {
-    const resp = await fetch(
-      `https://api.flutterwave.com/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(reference)}`,
-      {
-        headers: { Authorization: `Bearer ${process.env.FLW_SECRET_KEY!.trim()}` },
-        signal: AbortSignal.timeout(12000),
-      },
-    );
-    const json = (await resp.json().catch(() => ({}))) as {
-      status?: string;
-      message?: string;
-      data?: { id?: number | string; status?: string; amount?: number; currency?: string };
-    };
-    const st = (json.data?.status || '').toLowerCase();
-    let mappedStatus: 'Pending' | 'Confirmed' | 'Failed' = 'Pending';
-    let message = 'Awaiting customer PIN approval on mobile money.';
-    if (
-      st === 'successful' &&
-      json.data?.currency === 'UGX' &&
-      (!expectedAmountUgx || Number(json.data.amount) >= expectedAmountUgx)
-    ) {
-      mappedStatus = 'Confirmed';
-      message = 'Flutterwave Mobile Money payment verified.';
-    } else if (st === 'failed' || st === 'cancelled') {
-      mappedStatus = 'Failed';
-      message = json.message || 'Customer declined or mobile-money transaction failed.';
-    }
-    return {
-      ok: true,
-      configured: true,
-      provider: 'flutterwave' as const,
-      reference,
-      externalId: json.data?.id ? String(json.data.id) : null,
-      status: mappedStatus,
-      amountUgx: Number(json.data?.amount) || expectedAmountUgx || 0,
-      message,
-    };
-  }
-
   async handleWebhook(
     provider: string,
     rawBody: Buffer | undefined,
     headers: Record<string, string | string[] | undefined>,
     payload: Record<string, unknown>,
   ) {
-    if (provider === 'marzpay') {
-      const secret = process.env.MARZPAY_WEBHOOK_SECRET?.trim();
-      const incomingSig = String(headers['x-marzpay-signature'] || '').trim();
-      if (secret) {
-        const computedHex = crypto
-          .createHmac('sha256', secret)
-          .update(rawBody || Buffer.from(JSON.stringify(payload)))
-          .digest('hex');
-        const computedB64 = crypto
-          .createHmac('sha256', secret)
-          .update(rawBody || Buffer.from(JSON.stringify(payload)))
-          .digest('base64');
-        const sigMatches =
-          Boolean(incomingSig) &&
-          (timingSafeEqualsText(computedHex, incomingSig) || timingSafeEqualsText(computedB64, incomingSig));
-        if (!sigMatches) {
-          throw new UnauthorizedException('Invalid MarzPay webhook signature.');
-        }
-      } else if (!this.isMarzPayConfigured()) {
-        throw new UnauthorizedException('MarzPay credentials or webhook secret are not configured.');
-      }
-
-      const parsed = this.extractMarzPayTx(payload);
-      const collectionMatch = Array.from(this.collections.values()).find(
-        (c) =>
-          (parsed.uuid && c.externalId === parsed.uuid) ||
-          (parsed.reference && (c.providerReference === parsed.reference || c.reference === parsed.reference)),
-      );
-      if (collectionMatch) {
-        if (secret) {
-          collectionMatch.status = this.mapMarzPayStatusToCollection(parsed.status);
-          if (parsed.message) collectionMatch.message = parsed.message;
-          collectionMatch.updatedAt = new Date().toISOString();
-        } else {
-          // Verify authoritatively against MarzPay /transactions/{uuid} when webhook signing secret is unset
-          await this.getCollectionStatus(collectionMatch.reference);
-        }
-      }
-
-      const withdrawalMatch = Array.from(this.withdrawals.values()).find(
-        (w) =>
-          (parsed.uuid && w.externalId === parsed.uuid) ||
-          (parsed.reference && (w.providerReference === parsed.reference || w.reference === parsed.reference)),
-      );
-      if (withdrawalMatch) {
-        if (secret) {
-          withdrawalMatch.status = this.mapMarzPayStatusToWithdrawal(parsed.status);
-          if (parsed.charge > 0) withdrawalMatch.feeUgx = parsed.charge;
-          if (parsed.message) withdrawalMatch.message = parsed.message;
-          withdrawalMatch.updatedAt = new Date().toISOString();
-        } else {
-          await this.getWithdrawalStatus(withdrawalMatch.ownerUid, withdrawalMatch.reference);
-        }
-      }
-
-      return { received: true };
+    if (provider !== 'marzpay') {
+      throw new BadRequestException('Only MarzPay webhooks are supported.');
     }
 
-    if (provider === 'flutterwave') {
-      const configuredHash = process.env.FLW_WEBHOOK_HASH?.trim();
-      const incomingHash = String(headers['verif-hash'] || '').trim();
-      if (!configuredHash || !incomingHash || !timingSafeEqualsText(configuredHash, incomingHash)) {
-        throw new UnauthorizedException('Invalid Flutterwave webhook signature.');
-      }
-
-      const event = String(payload.event || '');
-      const data = (payload.data || {}) as Record<string, unknown>;
-      if (event === 'charge.completed') {
-        const txRef = String(data.tx_ref || '').trim();
-        if (txRef) {
-          const verified = await this.verifyFlutterwaveCollectionByRef(txRef);
-          const existing = this.collections.get(txRef);
-          if (existing) {
-            existing.status = verified.status;
-            existing.message = verified.message;
-            existing.externalId = verified.externalId || existing.externalId;
-            existing.updatedAt = new Date().toISOString();
-          }
-        }
-      } else if (event === 'transfer.completed') {
-        const ref = String(data.reference || '').trim();
-        const st = String(data.status || '').toUpperCase();
-        const existingWdr = ref ? this.withdrawals.get(ref) : undefined;
-        if (existingWdr) {
-          if (st === 'SUCCESSFUL') {
-            existingWdr.status = 'Completed';
-            existingWdr.message = 'Mobile-money / bank payout settled.';
-          } else if (st === 'FAILED') {
-            existingWdr.status = 'Failed';
-            existingWdr.message = String(data.complete_message || 'Transfer failed.');
-          }
-          existingWdr.updatedAt = new Date().toISOString();
-        }
-      }
-      return { received: true };
-    }
-
-    if (provider === 'mtn_momo') {
-      const secret = process.env.MOMO_WEBHOOK_SECRET?.trim();
-      const sig = String(headers['x-callback-signature'] || headers['x-momo-signature'] || '').trim();
-      if (secret) {
-        const computed = crypto
-          .createHmac('sha256', secret)
-          .update(rawBody || Buffer.from(JSON.stringify(payload)))
-          .digest('hex');
-        if (!sig || !timingSafeEqualsText(computed, sig)) {
-          throw new UnauthorizedException('Invalid MTN MoMo webhook signature.');
-        }
-      }
-
-      const externalRef = String(payload.externalId || payload.referenceId || '').trim();
-      if (externalRef && this.collections.has(externalRef)) {
-        await this.getCollectionStatus(externalRef);
-      }
-      return { received: true };
-    }
-
-    if (provider === 'airtel_money') {
-      const secret = process.env.AIRTEL_WEBHOOK_HASH?.trim();
-      const sig = String(headers['x-airtel-signature'] || headers['x-signature'] || '').trim();
-      if (!secret) {
-        throw new UnauthorizedException('Airtel webhook signature secret is not configured.');
-      }
-      const computed = crypto
+    const secret = process.env.MARZPAY_WEBHOOK_SECRET?.trim();
+    const incomingSig = String(headers['x-marzpay-signature'] || '').trim();
+    if (secret) {
+      const computedHex = crypto
+        .createHmac('sha256', secret)
+        .update(rawBody || Buffer.from(JSON.stringify(payload)))
+        .digest('hex');
+      const computedB64 = crypto
         .createHmac('sha256', secret)
         .update(rawBody || Buffer.from(JSON.stringify(payload)))
         .digest('base64');
-      if (!sig || !timingSafeEqualsText(computed, sig)) {
-        throw new UnauthorizedException('Invalid Airtel Money webhook signature.');
+      const sigMatches =
+        Boolean(incomingSig) &&
+        (timingSafeEqualsText(computedHex, incomingSig) || timingSafeEqualsText(computedB64, incomingSig));
+      if (!sigMatches) {
+        throw new UnauthorizedException('Invalid MarzPay webhook signature.');
       }
-      const tx = (payload.transaction || {}) as Record<string, unknown>;
-      const ref = String(tx.id || '').trim();
-      if (ref && this.collections.has(ref)) {
-        await this.getCollectionStatus(ref);
-      }
-      return { received: true };
+    } else if (!this.isMarzPayConfigured()) {
+      throw new UnauthorizedException('MarzPay credentials or webhook secret are not configured.');
     }
 
-    throw new BadRequestException('Unsupported webhook provider.');
+    const parsed = this.extractMarzPayTx(payload);
+    const lookupKey = parsed.reference || parsed.uuid;
+    const collectionMatch = Array.from(this.collections.values()).find(
+      (c) =>
+        (parsed.uuid && c.externalId === parsed.uuid) ||
+        (parsed.reference && (c.providerReference === parsed.reference || c.reference === parsed.reference)),
+    );
+    if (collectionMatch) {
+      if (secret) {
+        collectionMatch.status = this.mapMarzPayStatusToCollection(parsed.status);
+        if (parsed.message) collectionMatch.message = parsed.message;
+        collectionMatch.updatedAt = new Date().toISOString();
+      } else {
+        await this.getCollectionStatus(collectionMatch.reference);
+      }
+    }
+
+    if (isPostgresConfigured() && this.pgLedger && lookupKey) {
+      const targetStatus = secret
+        ? this.mapMarzPayStatusToCollection(parsed.status)
+        : (await this.getCollectionStatus(lookupKey, parsed.uuid || undefined).catch(() => ({ status: 'Pending' }))).status;
+      if (targetStatus === 'Confirmed') {
+        await this.pgLedger
+          .confirmPaymentAndProvisionVoucher({
+            referenceOrExternalId: lookupKey,
+            providerTxId: parsed.uuid,
+            feeUgx: parsed.charge,
+            signatureValid: Boolean(secret),
+            providerPayload: payload,
+          })
+          .catch(() => undefined);
+      } else if (targetStatus === 'Failed') {
+        await this.pgLedger
+          .failPayment(lookupKey, parsed.message || 'MarzPay payment failed', Boolean(secret))
+          .catch(() => undefined);
+      }
+    }
+
+    const withdrawalMatch = Array.from(this.withdrawals.values()).find(
+      (w) =>
+        (parsed.uuid && w.externalId === parsed.uuid) ||
+        (parsed.reference && (w.providerReference === parsed.reference || w.reference === parsed.reference)),
+    );
+    if (withdrawalMatch) {
+      if (secret) {
+        withdrawalMatch.status = this.mapMarzPayStatusToWithdrawal(parsed.status);
+        if (parsed.charge > 0) withdrawalMatch.feeUgx = parsed.charge;
+        if (parsed.message) withdrawalMatch.message = parsed.message;
+        withdrawalMatch.updatedAt = new Date().toISOString();
+      } else {
+        await this.getWithdrawalStatus(withdrawalMatch.ownerUid, withdrawalMatch.reference);
+      }
+    }
+
+    if (isPostgresConfigured() && lookupKey) {
+      const pool = getPool();
+      if (pool) {
+        const wStatus = this.mapMarzPayStatusToWithdrawal(parsed.status);
+        if (wStatus === 'Completed' || wStatus === 'Failed') {
+          await pool
+            .query(
+              `UPDATE withdrawals
+               SET status = $2,
+                   fee_ugx = CASE WHEN $3 > 0 THEN $3 ELSE fee_ugx END,
+                   completed_at = CASE WHEN $2 = 'Completed' THEN NOW() ELSE completed_at END,
+                   updated_at = NOW()
+               WHERE reference = $1 OR provider_tx_id = $1`,
+              [lookupKey, wStatus, parsed.charge || 0],
+            )
+            .catch(() => undefined);
+        }
+      }
+    }
+
+    return { received: true };
   }
 
   async initiateWithdrawal(callerUid: string, body: InitiateWithdrawalDto) {
     if (!body?.tenantId?.trim()) {
       throw new BadRequestException('Workspace tenantId is required.');
     }
-    if (
-      body.channel !== 'MTN Mobile Money' &&
-      body.channel !== 'Airtel Money' &&
-      body.channel !== 'Bank Transfer'
-    ) {
-      throw new BadRequestException('Choose MTN Mobile Money, Airtel Money, or Bank Transfer.');
+    if (body.channel !== 'MarzPay' && body.channel !== 'Bank Transfer') {
+      throw new BadRequestException('Choose MarzPay or Bank Transfer.');
     }
 
     const amountUgx = Math.round(Number(body.amountUgx));
@@ -1002,11 +608,8 @@ export class PaymentsService {
     if (!normalizedDestination) {
       throw new BadRequestException('Approved withdrawal destination is required.');
     }
-    let msisdnDigits = '';
-    if (body.channel !== 'Bank Transfer') {
-      const normalized = this.normalizeUgandaMsisdn(normalizedDestination);
-      normalizedDestination = normalized.e164;
-      msisdnDigits = normalized.msisdn;
+    if (body.channel === 'MarzPay') {
+      normalizedDestination = this.normalizeUgandaMsisdn(normalizedDestination).e164;
     }
 
     const idempotencyKey = body.idempotencyKey?.trim();
@@ -1030,10 +633,10 @@ export class PaymentsService {
 
     const reference = `WDR-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     const providerReference = crypto.randomUUID();
-    const provider = this.selectDisbursementProvider(body.channel);
+    const canAutoDisburse = body.channel === 'MarzPay' && this.isMarzPayConfigured();
     const nowIso = new Date().toISOString();
 
-    if (!provider) {
+    if (!canAutoDisburse) {
       const record: WithdrawalTrackingRecord = {
         reference,
         providerReference,
@@ -1049,7 +652,7 @@ export class PaymentsService {
         status: 'Pending',
         message:
           body.channel === 'Bank Transfer'
-            ? 'Bank payout requires operator settlement or Flutterwave credentials. Logged as Pending.'
+            ? 'Bank payout logged as Pending for manual settlement.'
             : 'MarzPay API credentials (MARZPAY_API_KEY / MARZPAY_API_SECRET) are not configured on the server yet. Withdrawal logged as Pending for manual settlement.',
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -1070,168 +673,55 @@ export class PaymentsService {
       };
     }
 
-    let externalId: string | null = null;
-    let status: 'Pending' | 'Completed' | 'Failed' = 'Pending';
-    let feeUgx = 0;
-    let message = `Withdrawal ${reference} submitted via ${body.channel}.`;
+    const callbackUrl = this.marzPayCallbackUrl();
+    const resp = await fetch(`${this.marzPayBaseUrl()}/send-money`, {
+      method: 'POST',
+      headers: {
+        Authorization: this.marzPayBasicAuthHeader(),
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        amount: amountUgx,
+        phone_number: normalizedDestination,
+        country: 'UG',
+        reference: providerReference,
+        description: `Mukleinifi payout ${reference}`.slice(0, 255),
+        ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+        metadata: [
+          { key: 'mukleinifi_ref', value: reference },
+          { key: 'tenant_id', value: body.tenantId.trim() },
+          { key: 'owner_uid', value: callerUid },
+        ],
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
 
-    if (provider === 'marzpay') {
-      const callbackUrl = this.marzPayCallbackUrl();
-      const resp = await fetch(`${this.marzPayBaseUrl()}/send-money`, {
-        method: 'POST',
-        headers: {
-          Authorization: this.marzPayBasicAuthHeader(),
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          amount: amountUgx,
-          phone_number: normalizedDestination,
-          country: 'UG',
-          reference: providerReference,
-          description: `Mukleinifi payout ${reference}`.slice(0, 255),
-          ...(callbackUrl ? { callback_url: callbackUrl } : {}),
-          metadata: [
-            { key: 'mukleinifi_ref', value: reference },
-            { key: 'tenant_id', value: body.tenantId.trim() },
-            { key: 'owner_uid', value: callerUid },
-          ],
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
+    const json = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsed = this.extractMarzPayTx(json);
+    if (!resp.ok || json.status === 'error' || json.success === false) {
+      throw new BadGatewayException(
+        parsed.message || `MarzPay rejected disbursement (${resp.status}).`,
+      );
+    }
 
-      const json = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
-      const parsed = this.extractMarzPayTx(json);
-      if (!resp.ok || json.status === 'error' || json.success === false) {
-        throw new BadGatewayException(
-          parsed.message || `MarzPay rejected disbursement (${resp.status}).`,
-        );
-      }
-      externalId = parsed.uuid || providerReference;
-      feeUgx = parsed.charge;
-      status = this.mapMarzPayStatusToWithdrawal(parsed.status);
-      if (status === 'Completed') {
-        message = parsed.message || `MarzPay payout ${reference} completed to ${normalizedDestination}.`;
-      } else if (status === 'Failed') {
-        throw new BadGatewayException(parsed.message || 'MarzPay disbursement failed.');
-      } else {
-        message = parsed.message || `MarzPay payout ${reference} sent to ${normalizedDestination} for settlement.`;
-      }
-    } else if (provider === 'mtn_momo') {
-      const uuid = providerReference;
-      const token = await this.getMtnAccessToken('disbursement');
-      const targetEnv = this.mtnTargetEnv();
-      const currency = targetEnv === 'sandbox' ? 'EUR' : 'UGX';
-      const resp = await fetch(`${this.mtnBaseUrl()}/disbursement/v1_0/transfer`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'X-Reference-Id': uuid,
-          'X-Target-Environment': targetEnv,
-          'Ocp-Apim-Subscription-Key': process.env.MOMO_DISBURSEMENT_SUBSCRIPTION_KEY!.trim(),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          amount: String(amountUgx),
-          currency,
-          externalId: reference,
-          payee: { partyIdType: 'MSISDN', partyId: msisdnDigits },
-          payerMessage: `Mukleinifi payout ${reference}`,
-          payeeNote: 'Hotspot revenue settlement',
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => '');
-        throw new BadGatewayException(
-          `MTN MoMo disbursement rejected (${resp.status}). ${errText.slice(0, 140)}`.trim(),
-        );
-      }
-      externalId = uuid;
-      message = `MTN MoMo disbursement ${reference} queued for settlement.`;
-    } else if (provider === 'airtel_money') {
-      if (!process.env.AIRTEL_PIN?.trim()) {
-        throw new BadGatewayException('AIRTEL_PIN must be configured on the server to process Airtel Money payouts.');
-      }
-      const token = await this.getAirtelAccessToken();
-      const resp = await fetch(`${this.airtelBaseUrl()}/standard/v1/disbursements/`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          Accept: '*/*',
-          'X-Country': 'UG',
-          'X-Currency': 'UGX',
-        },
-        body: JSON.stringify({
-          payee: { msisdn: msisdnDigits.slice(3) },
-          reference,
-          pin: process.env.AIRTEL_PIN.trim(),
-          transaction: { amount: amountUgx, id: reference },
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-      const json = (await resp.json().catch(() => ({}))) as {
-        data?: { transaction?: { reference_id?: string; status?: string } };
-        status?: { message?: string; success?: boolean };
-      };
-      if (!resp.ok || json.status?.success === false) {
-        throw new BadGatewayException(json.status?.message || `Airtel Money payout failed (${resp.status}).`);
-      }
-      externalId = json.data?.transaction?.reference_id || reference;
-      if (json.data?.transaction?.status === 'TS') {
-        status = 'Completed';
-        message = 'Airtel Money payout completed.';
-      }
-    } else if (provider === 'flutterwave') {
-      const accountBank = body.channel === 'Bank Transfer' ? body.bankCode?.trim() || '' : 'MPS';
-      if (body.channel === 'Bank Transfer' && !accountBank) {
-        throw new BadRequestException('Bank code is required for automated Flutterwave bank payouts.');
-      }
-      const resp = await fetch('https://api.flutterwave.com/v3/transfers', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${process.env.FLW_SECRET_KEY!.trim()}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          account_bank: accountBank,
-          account_number: body.channel === 'Bank Transfer' ? normalizedDestination : msisdnDigits,
-          amount: amountUgx,
-          narration: `Mukleinifi payout ${reference}`,
-          currency: 'UGX',
-          reference,
-          beneficiary_name: body.beneficiaryName?.trim() || 'Hotspot Operator',
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-      const json = (await resp.json().catch(() => ({}))) as {
-        status?: string;
-        message?: string;
-        data?: { id?: number | string; status?: string; fee?: number };
-      };
-      if (!resp.ok || json.status !== 'success') {
-        throw new BadGatewayException(json.message || `Flutterwave payout rejected (${resp.status}).`);
-      }
-      externalId = json.data?.id ? String(json.data.id) : reference;
-      feeUgx = Number(json.data?.fee) || 0;
-      const flwStatus = (json.data?.status || '').toUpperCase();
-      if (flwStatus === 'SUCCESSFUL') {
-        status = 'Completed';
-        message = 'Payout settled via Flutterwave.';
-      } else if (flwStatus === 'FAILED') {
-        status = 'Failed';
-        message = json.message || 'Flutterwave payout failed.';
-      } else {
-        message = `Flutterwave payout ${reference} queued (${flwStatus || 'NEW'}).`;
-      }
+    const externalId = parsed.uuid || providerReference;
+    const feeUgx = parsed.charge;
+    const status = this.mapMarzPayStatusToWithdrawal(parsed.status);
+    let message: string;
+    if (status === 'Completed') {
+      message = parsed.message || `MarzPay payout ${reference} completed to ${normalizedDestination}.`;
+    } else if (status === 'Failed') {
+      throw new BadGatewayException(parsed.message || 'MarzPay disbursement failed.');
+    } else {
+      message = parsed.message || `MarzPay payout ${reference} sent to ${normalizedDestination} for settlement.`;
     }
 
     const record: WithdrawalTrackingRecord = {
       reference,
       providerReference,
       externalId,
-      provider,
+      provider: 'marzpay',
       configured: true,
       ownerUid: callerUid,
       tenantId: body.tenantId.trim(),
@@ -1246,11 +736,39 @@ export class PaymentsService {
     };
     this.withdrawals.set(reference, record);
     if (idempotencyKey) this.withdrawalIdempotency.set(`${callerUid}:${idempotencyKey}`, reference);
+    if (isPostgresConfigured()) {
+      const pool = getPool();
+      if (pool) {
+        await pool
+          .query(
+            `INSERT INTO withdrawals (
+               id, tenant_id, requested_by_user_id, reference, provider, provider_tx_id,
+               channel, destination, beneficiary_name, amount_ugx, fee_ugx, status, idempotency_key
+             ) VALUES ($1,$2,$3,$4,'marzpay',$5,$6,$7,$8,$9,$10,$11,$12)
+             ON CONFLICT (reference) DO NOTHING`,
+            [
+              `wdr_${generateOpaqueToken(8)}`,
+              record.tenantId,
+              callerUid,
+              reference,
+              externalId,
+              record.channel,
+              normalizedDestination,
+              body.beneficiaryName || null,
+              amountUgx,
+              feeUgx,
+              status,
+              idempotencyKey || null,
+            ],
+          )
+          .catch(() => undefined);
+      }
+    }
 
     return {
       ok: true,
       configured: true,
-      provider,
+      provider: 'marzpay' as const,
       reference,
       externalId,
       status,
@@ -1313,97 +831,25 @@ export class PaymentsService {
       };
     }
 
-    if (record.provider === 'marzpay') {
-      const lookupId = record.externalId || record.providerReference;
-      const resp = await fetch(`${this.marzPayBaseUrl()}/transactions/${encodeURIComponent(lookupId)}`, {
-        headers: {
-          Authorization: this.marzPayBasicAuthHeader(),
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(12000),
-      });
-      if (resp.ok) {
-        const json = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
-        const parsed = this.extractMarzPayTx(json);
-        record.status = this.mapMarzPayStatusToWithdrawal(parsed.status);
-        if (parsed.charge > 0) record.feeUgx = parsed.charge;
-        if (record.status === 'Completed') {
-          record.message = `MarzPay payout settled (${record.externalId || lookupId}).`;
-        } else if (record.status === 'Failed') {
-          record.message = parsed.message || 'MarzPay payout failed.';
-        }
-        record.updatedAt = new Date().toISOString();
+    const lookupId = record.externalId || record.providerReference;
+    const resp = await fetch(`${this.marzPayBaseUrl()}/transactions/${encodeURIComponent(lookupId)}`, {
+      headers: {
+        Authorization: this.marzPayBasicAuthHeader(),
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (resp.ok) {
+      const json = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+      const parsed = this.extractMarzPayTx(json);
+      record.status = this.mapMarzPayStatusToWithdrawal(parsed.status);
+      if (parsed.charge > 0) record.feeUgx = parsed.charge;
+      if (record.status === 'Completed') {
+        record.message = `MarzPay payout settled (${record.externalId || lookupId}).`;
+      } else if (record.status === 'Failed') {
+        record.message = parsed.message || 'MarzPay payout failed.';
       }
-    } else if (record.provider === 'mtn_momo' && record.externalId) {
-      const token = await this.getMtnAccessToken('disbursement');
-      const resp = await fetch(
-        `${this.mtnBaseUrl()}/disbursement/v1_0/transfer/${encodeURIComponent(record.externalId)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'X-Target-Environment': this.mtnTargetEnv(),
-            'Ocp-Apim-Subscription-Key': process.env.MOMO_DISBURSEMENT_SUBSCRIPTION_KEY!.trim(),
-          },
-          signal: AbortSignal.timeout(12000),
-        },
-      );
-      if (resp.ok) {
-        const json = (await resp.json()) as { status?: string; reason?: string };
-        const st = (json.status || '').toUpperCase();
-        if (st === 'SUCCESSFUL') {
-          record.status = 'Completed';
-          record.message = 'MTN MoMo payout completed.';
-        } else if (st === 'FAILED' || st === 'REJECTED') {
-          record.status = 'Failed';
-          record.message = json.reason || 'MTN MoMo payout failed.';
-        }
-        record.updatedAt = new Date().toISOString();
-      }
-    } else if (record.provider === 'airtel_money') {
-      const token = await this.getAirtelAccessToken();
-      const resp = await fetch(`${this.airtelBaseUrl()}/standard/v1/disbursements/${encodeURIComponent(record.reference)}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: '*/*',
-          'X-Country': 'UG',
-          'X-Currency': 'UGX',
-        },
-        signal: AbortSignal.timeout(12000),
-      });
-      if (resp.ok) {
-        const json = (await resp.json()) as {
-          data?: { transaction?: { status?: string; message?: string } };
-        };
-        const st = json.data?.transaction?.status;
-        if (st === 'TS') {
-          record.status = 'Completed';
-          record.message = 'Airtel Money payout completed.';
-        } else if (st === 'TF') {
-          record.status = 'Failed';
-          record.message = json.data?.transaction?.message || 'Airtel Money payout failed.';
-        }
-        record.updatedAt = new Date().toISOString();
-      }
-    } else if (record.provider === 'flutterwave' && record.externalId) {
-      const resp = await fetch(`https://api.flutterwave.com/v3/transfers/${encodeURIComponent(record.externalId)}`, {
-        headers: { Authorization: `Bearer ${process.env.FLW_SECRET_KEY!.trim()}` },
-        signal: AbortSignal.timeout(12000),
-      });
-      if (resp.ok) {
-        const json = (await resp.json()) as {
-          data?: { status?: string; complete_message?: string; fee?: number };
-        };
-        const st = (json.data?.status || '').toUpperCase();
-        if (typeof json.data?.fee === 'number') record.feeUgx = json.data.fee;
-        if (st === 'SUCCESSFUL') {
-          record.status = 'Completed';
-          record.message = 'Payout settled via Flutterwave.';
-        } else if (st === 'FAILED') {
-          record.status = 'Failed';
-          record.message = json.data?.complete_message || 'Flutterwave payout failed.';
-        }
-        record.updatedAt = new Date().toISOString();
-      }
+      record.updatedAt = new Date().toISOString();
     }
 
     return {

@@ -3,6 +3,7 @@ import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebas
 import { doc, getDoc } from 'firebase/firestore';
 import { createDefaultTenantSettings, INITIAL_MUKLEINIFI_STORE } from '../data/seedData';
 import { auth, db, googleProvider } from '../firebase';
+import { apiFetch, exchangeFirebaseSession } from '../services/apiClient';
 import { createRouterSetupCommand as createRouterSetupCommandForUser, getRouterLinkStatus as readRouterLinkStatus, revokeRouterSetupLink as revokeRouterSetupLinkForUser } from '../services/routerLink';
 import {
   checkIsSuperAdmin,
@@ -207,6 +208,7 @@ export function useMukleinifiStore() {
     (async () => {
       try {
         setCloudSyncing(true);
+        void firebaseUser.getIdToken().then((t) => exchangeFirebaseSession(t)).catch(() => undefined);
         const isSuperAdmin = await checkIsSuperAdmin(firebaseUser);
         if (cancelled) return;
         setIsSessionSuperAdmin(isSuperAdmin);
@@ -598,7 +600,7 @@ export function useMukleinifiStore() {
       if (!target) return { ok: false, error: 'Router not found' };
 
       try {
-        const resp = await fetch(`/v1/routers/${encodeURIComponent(routerId)}/test`, {
+        const resp = await apiFetch(`/api/v1/routers/${encodeURIComponent(routerId)}/test`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -662,7 +664,7 @@ export function useMukleinifiStore() {
       );
       const codes = pendingVouchers.map((v) => v.code);
 
-      const resp = await fetch(`/v1/routers/${encodeURIComponent(routerId)}/sync`, {
+      const resp = await apiFetch(`/api/v1/routers/${encodeURIComponent(routerId)}/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ voucherCodes: codes, host: target.host }),
@@ -1007,7 +1009,7 @@ export function useMukleinifiStore() {
 
       if (input.method !== 'Manual Cash') {
         const idempotencyKey = `pay_${input.tenantId}_${pkg.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        const resp = await fetch('/v1/payments/initiate', {
+        const resp = await apiFetch('/api/v1/payments/initiate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1025,9 +1027,7 @@ export function useMukleinifiStore() {
           throw new Error(resData.message || 'Unable to initiate mobile-money payment.');
         }
         if (resData.reference) reference = resData.reference;
-        if (resData.method === 'MTN Mobile Money' || resData.method === 'Airtel Money') {
-          resolvedMethod = resData.method;
-        }
+        resolvedMethod = 'MarzPay';
         paymentStatus = resData.status === 'Confirmed' ? 'Confirmed' : 'Pending';
         provider = resData.provider || null;
         externalTransactionId = resData.externalId || null;
@@ -1407,7 +1407,7 @@ export function useMukleinifiStore() {
       const extQuery = target.externalTransactionId
         ? `?externalId=${encodeURIComponent(target.externalTransactionId)}`
         : '';
-      const resp = await fetch(`/v1/payments/status/${encodeURIComponent(target.reference)}${extQuery}`);
+      const resp = await apiFetch(`/api/v1/payments/status/${encodeURIComponent(target.reference)}${extQuery}`);
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || data.ok !== true) {
         throw new Error(data.message || 'Unable to check mobile-money payment status.');
@@ -1800,7 +1800,7 @@ export function useMukleinifiStore() {
 
       const idToken = await activeUser.getIdToken();
       const idempotencyKey = `wdr_${input.tenantId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const resp = await fetch('/v1/withdrawals/initiate', {
+      const resp = await apiFetch('/api/v1/withdrawals/initiate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1871,7 +1871,7 @@ export function useMukleinifiStore() {
       const extQuery = target.externalTransactionId
         ? `?externalId=${encodeURIComponent(target.externalTransactionId)}`
         : '';
-      const resp = await fetch(`/v1/withdrawals/status/${encodeURIComponent(target.reference)}${extQuery}`, {
+      const resp = await apiFetch(`/api/v1/withdrawals/status/${encodeURIComponent(target.reference)}${extQuery}`, {
         headers: { Authorization: `Bearer ${idToken}` },
       });
       const data = await resp.json().catch(() => ({}));

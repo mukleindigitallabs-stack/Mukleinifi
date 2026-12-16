@@ -1,0 +1,41 @@
+# FreeRADIUS 3.x SQL Module — PostgreSQL (Muklein Digital Labs VPS)
+# Install at: /etc/freeradius/3.0/mods-available/sql
+# Enable via: ln -s /etc/freeradius/3.0/mods-available/sql /etc/freeradius/3.0/mods-enabled/sql
+
+sql {
+    driver = "rlm_sql_postgresql"
+    dialect = "postgresql"
+
+    server = "127.0.0.1"
+    port = 5432
+    login = "${ENV:PG_USER}"
+    password = "${ENV:PG_PASSWORD}"
+    radius_db = "${ENV:PG_DATABASE}"
+
+    acct_table1 = "radacct"
+    acct_table2 = "radacct"
+    postauth_table = "radpostauth"
+    authcheck_table = "radcheck"
+    groupcheck_table = "radgroupcheck"
+    authreply_table = "radreply"
+    groupreply_table = "radgroupreply"
+    usergroup_table = "radusergroup"
+
+    # Read registered MikroTik routers dynamically from PostgreSQL `nas` table
+    read_clients = yes
+    client_table = "nas"
+
+    pool {
+        start = 5
+        min = 4
+        max = 32
+        spare = 3
+        uses = 0
+        retry_delay = 30
+        lifetime = 0
+        idle_timeout = 60
+    }
+
+    group_attribute = "SQL-Group"
+    $INCLUDE ${modconfdir}/${.:name}/main/${dialect}/queries.conf
+}

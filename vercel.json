@@ -5,17 +5,8 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/v1/:path*",
-      "destination": "/api/backend/v1/:path*"
-    },
-    {
-      "source": "/api/health",
-      "destination": "/api/backend/api/health"
+      "source": "/(.*)",
+      "destination": "/index.html"
     }
-  ],
-  "functions": {
-    "api/backend/*.ts": {
-      "maxDuration": 30
-    }
-  }
+  ]
 }

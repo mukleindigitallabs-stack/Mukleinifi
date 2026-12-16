@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { apiFetch } from '../services/apiClient';
 import {
   Banknote,
   Check,
@@ -30,7 +31,7 @@ import type {
   VoucherAgent,
   WithdrawalRecord,
 } from '../types/mukleinifi';
-import { detectUgandaMobileNetwork, formatDateTime } from '../utils/formatters';
+import { formatDateTime } from '../utils/formatters';
 import { EmptyTableState, PerPageFooter, TableSearchBar } from './shared/TableShell';
 
 // ============================================================================
@@ -1329,9 +1330,6 @@ interface WithdrawalGatewaySummary {
   primaryProvider: string | null;
   disbursements?: {
     marzpayConfigured?: boolean;
-    mtnConfigured?: boolean;
-    airtelConfigured?: boolean;
-    bankConfigured?: boolean;
     anyConfigured?: boolean;
   };
 }
@@ -1370,9 +1368,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
   const [perPage, setPerPage] = useState(10);
   const [showForm, setShowForm] = useState(false);
   const initialPhone = settings.primaryWithdrawalPhone || defaultPhone || tenant.phone;
-  const [channel, setChannel] = useState<WithdrawalRecord['channel']>(
-    () => detectUgandaMobileNetwork(initialPhone) || 'MTN Mobile Money',
-  );
+  const [channel, setChannel] = useState<WithdrawalRecord['channel']>('MarzPay');
   const [destination, setDestination] = useState(initialPhone);
   const [amountUgx, setAmountUgx] = useState('50000');
   const [submitting, setSubmitting] = useState(false);
@@ -1383,7 +1379,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/v1/payments/gateway-status')
+    apiFetch('/api/v1/payments/gateway-status')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data?.ok) {
@@ -1512,10 +1508,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
     if (approvedMobileNumbers.length > 0) {
       const stillValid = approvedMobileNumbers.some((item) => item.value === destination);
       if (!stillValid) {
-        const nextDest = approvedMobileNumbers[0].value;
-        setDestination(nextDest);
-        const detected = detectUgandaMobileNetwork(nextDest);
-        if (detected) setChannel(detected);
+        setDestination(approvedMobileNumbers[0].value);
       }
     } else if (!destination || destination === approvedBankLabel) {
       setDestination(defaultPhone || tenant.phone || '');
@@ -1625,7 +1618,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Withdrawals</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Transfer collected MTN MoMo &amp; Airtel Money sales to your approved payout number or bank account
+            Transfer collected MarzPay mobile money sales to your approved payout number or bank account
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -1656,10 +1649,8 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
         <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-xs ${gatewayStatus.disbursements?.anyConfigured ? 'border-teal-200 bg-teal-50/70 text-teal-900' : 'border-amber-200 bg-amber-50/70 text-amber-900'}`}>
           <span>
             {gatewayStatus.disbursements?.marzpayConfigured
-              ? 'Automatic MarzPay disbursement is active. Submitting a withdrawal immediately triggers a Mobile Money payout to your approved MTN MoMo or Airtel Money number.'
-              : gatewayStatus.disbursements?.anyConfigured
-              ? 'Automatic Mobile Money payout gateway is active for approved destinations.'
-              : 'Live Mobile Money payout credentials are not configured yet on the server. Withdrawal requests remain Pending until processed by settlement ops.'}
+              ? 'Automatic MarzPay disbursement is active. Submitting a withdrawal immediately triggers a Mobile Money payout to your approved payout number.'
+              : 'Live MarzPay payout credentials are not configured yet on the server. Withdrawal requests remain Pending until processed by settlement ops.'}
           </span>
           {autoSyncingPayouts && (
             <span className="inline-flex items-center gap-1.5 font-medium text-teal-800">
@@ -1732,8 +1723,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
                 onChange={(e) => setChannel(e.target.value as WithdrawalRecord['channel'])}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-teal-600 focus:outline-none"
               >
-                <option value="MTN Mobile Money">MTN Mobile Money</option>
-                <option value="Airtel Money">Airtel Money</option>
+                <option value="MarzPay">MarzPay (Mobile Money)</option>
                 <option value="Bank Transfer">Bank Transfer</option>
               </select>
             </div>
@@ -1749,12 +1739,7 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
               ) : approvedMobileNumbers.length > 0 ? (
                 <select
                   value={destination}
-                  onChange={(e) => {
-                    const nextDest = e.target.value;
-                    setDestination(nextDest);
-                    const detected = detectUgandaMobileNetwork(nextDest);
-                    if (detected) setChannel(detected);
-                  }}
+                  onChange={(e) => setDestination(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-teal-600 focus:outline-none"
                 >
                   {approvedMobileNumbers.map((item) => (
@@ -1768,13 +1753,8 @@ export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
                   type="text"
                   required
                   value={destination}
-                  onChange={(e) => {
-                    const nextDest = e.target.value;
-                    setDestination(nextDest);
-                    const detected = detectUgandaMobileNetwork(nextDest);
-                    if (detected) setChannel(detected);
-                  }}
-                  placeholder="0772 / 0752 or +256 7XX XXX XXX"
+                  onChange={(e) => setDestination(e.target.value)}
+                  placeholder="07XX XXX XXX or +256 7XX XXX XXX"
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
                 />
               )}
@@ -2536,7 +2516,7 @@ export const ReferralsView: React.FC<ReferralsViewProps> = ({
             </button>
             {openHow && (
               <p className="mt-2 text-xs text-slate-600 leading-relaxed">
-                1. Share your unique referral link with other Wi-Fi hotspot operators. 2. When they activate a paid Mukleinifi subscription, you receive 20% of every monthly fee automatically for 6 months. 3. Withdraw directly to your MTN MoMo or Airtel Money wallet.
+                1. Share your unique referral link with other Wi-Fi hotspot operators. 2. When they activate a paid Mukleinifi subscription, you receive 20% of every monthly fee automatically for 6 months. 3. Withdraw directly via MarzPay mobile money or bank transfer.
               </p>
             )}
           </div>

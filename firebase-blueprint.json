@@ -107,7 +107,7 @@
     },
     "/tenants/{tenantId}/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/TenantScopedRecord" },
-      "description": "MTN Mobile Money, Airtel Money, and manual cash transactions."
+      "description": "MarzPay mobile money and manual cash transactions."
     },
     "/tenants/{tenantId}/withdrawals/{withdrawalId}": {
       "schema": { "$ref": "#/entities/TenantScopedRecord" },

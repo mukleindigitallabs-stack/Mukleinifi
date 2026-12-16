@@ -1,0 +1,24 @@
+[Unit]
+Description=Mukleinifi PostgreSQL Background Worker (SKIP LOCKED, Redis-free)
+After=network.target postgresql.service mukleinifi-api.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=mukleinifi
+Group=mukleinifi
+WorkingDirectory=/opt/mukleinifi
+EnvironmentFile=/opt/mukleinifi/.env
+ExecStart=/usr/bin/npx tsx src/backend/worker/worker.ts
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/mukleinifi
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mukleinifi-worker
+
+[Install]
+WantedBy=multi-user.target

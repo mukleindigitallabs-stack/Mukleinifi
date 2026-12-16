@@ -27,12 +27,8 @@ export class PaymentsController {
     if (!body?.phone?.trim() || !body?.packageId?.trim() || !Number.isFinite(Number(body?.amountUgx)) || Number(body.amountUgx) <= 0) {
       throw new BadRequestException('Missing required payment fields.');
     }
-    if (
-      body.method !== 'MTN Mobile Money' &&
-      body.method !== 'Airtel Money' &&
-      body.method !== 'Mobile Money'
-    ) {
-      throw new BadRequestException('Choose MTN Mobile Money, Airtel Money, or Mobile Money.');
+    if (body.method !== 'MarzPay' && body.method !== 'Mobile Money') {
+      throw new BadRequestException('Choose MarzPay for mobile-money payments.');
     }
     return this.paymentsService.initiateMobileMoney(body);
   }

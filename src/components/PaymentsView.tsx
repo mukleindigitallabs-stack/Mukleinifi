@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { apiFetch } from '../services/apiClient';
 import { Check, CheckCircle2, Download, Loader2, Plus, RefreshCw, XCircle } from 'lucide-react';
 import type {
   HotspotSite,
@@ -9,7 +10,7 @@ import type {
   Tenant,
   Voucher,
 } from '../types/mukleinifi';
-import { detectUgandaMobileNetwork, downloadCsv, formatDateTime, formatUgx } from '../utils/formatters';
+import { downloadCsv, formatDateTime, formatUgx } from '../utils/formatters';
 import { EmptyTableState, PerPageFooter, SegmentedTabs, TableSearchBar } from './shared/TableShell';
 
 interface GatewayStatusSummary {
@@ -76,7 +77,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   const [gatewayStatus, setGatewayStatus] = useState<GatewayStatusSummary | null>(null);
   const [banner, setBanner] = useState<{ type: 'success' | 'pending' | 'error'; text: string } | null>(null);
 
-  const [method, setMethod] = useState<PaymentMethod>('MTN Mobile Money');
+  const [method, setMethod] = useState<PaymentMethod>('MarzPay');
   const [phone, setPhone] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [packageId, setPackageId] = useState(initialPackageId || packages[0]?.id || '');
@@ -88,7 +89,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/v1/payments/gateway-status')
+    apiFetch('/api/v1/payments/gateway-status')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data?.ok) {
@@ -249,7 +250,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Payments</h1>
           <p className="mt-1 text-sm text-slate-500">
-            MTN Mobile Money, Airtel Money, and manual walk-in cash collections
+            MarzPay mobile money and manual walk-in cash collections
           </p>
         </div>
 
@@ -280,7 +281,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
           <div className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
             {formatUgx(kpis.todayOnline, tenant.currency)}
           </div>
-          <div className="mt-1 text-xs text-slate-500">MTN MoMo &amp; Airtel Money</div>
+          <div className="mt-1 text-xs text-slate-500">MarzPay mobile money</div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="text-xs font-medium text-slate-500">Today&apos;s Revenue (Walk-in)</div>
@@ -321,17 +322,15 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
             {gatewayStatus && (
               <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium ${gatewayStatus.collections?.anyConfigured ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
                 {gatewayStatus.collections?.marzpayConfigured
-                  ? 'MarzPay Active (MTN MoMo & Airtel Money)'
-                  : gatewayStatus.collections?.anyConfigured
-                  ? 'Mobile Money Gateway Active'
+                  ? 'MarzPay Gateway Active'
                   : 'Manual Verification Mode'}
               </span>
             )}
           </div>
           <p className="text-xs text-slate-500">
             {gatewayStatus?.collections?.anyConfigured
-              ? 'Cash is confirmed immediately. MarzPay collects for both MTN MoMo and Airtel Money, triggering a live PIN prompt on the customer phone and issuing the voucher once confirmed.'
-              : 'Cash is confirmed when recorded. Configure MarzPay credentials on the server to collect live MTN MoMo and Airtel Money payments automatically.'}
+              ? 'Cash is confirmed immediately. MarzPay triggers a live mobile money PIN prompt on the customer phone and issues the voucher once confirmed.'
+              : 'Cash is confirmed when recorded. Configure MarzPay credentials on the server to collect live mobile money payments automatically.'}
           </p>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
@@ -341,8 +340,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 onChange={(e) => setMethod(e.target.value as PaymentMethod)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-teal-600 focus:outline-none"
               >
-                <option value="MTN Mobile Money">MTN Mobile Money (MarzPay)</option>
-                <option value="Airtel Money">Airtel Money (MarzPay)</option>
+                <option value="MarzPay">MarzPay (Mobile Money)</option>
                 <option value="Manual Cash">Manual Cash Payment</option>
               </select>
             </div>
@@ -352,15 +350,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 type="text"
                 required
                 value={phone}
-                onChange={(e) => {
-                  const nextPhone = e.target.value;
-                  setPhone(nextPhone);
-                  if (method !== 'Manual Cash') {
-                    const detected = detectUgandaMobileNetwork(nextPhone);
-                    if (detected) setMethod(detected);
-                  }
-                }}
-                placeholder="0772 / 0752 or +256 7XX XXX XXX"
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="07XX XXX XXX or +256 7XX XXX XXX"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-teal-600 focus:outline-none"
               />
             </div>

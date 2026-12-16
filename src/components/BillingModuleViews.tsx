@@ -58,7 +58,7 @@ export const BillingSubscriptionView: React.FC<BillingSubscriptionViewProps> = (
   const [search, setSearch] = useState('');
   const [perPage, setPerPage] = useState(10);
   const [plan, setPlan] = useState<SubscriptionPlan>(tenant.plan);
-  const [method, setMethod] = useState<PaymentMethod>('MTN Mobile Money');
+  const [method, setMethod] = useState<PaymentMethod>('MarzPay');
 
   const planFees: Record<SubscriptionPlan, number> = {
     Starter: 75000,
@@ -235,8 +235,7 @@ export const BillingSubscriptionView: React.FC<BillingSubscriptionViewProps> = (
                 onChange={(e) => setMethod(e.target.value as PaymentMethod)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
               >
-                <option value="MTN Mobile Money">MTN Mobile Money</option>
-                <option value="Airtel Money">Airtel Money</option>
+                <option value="MarzPay">MarzPay (Mobile Money)</option>
               </select>
             </div>
             <div className="flex items-end">

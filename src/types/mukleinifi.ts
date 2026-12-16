@@ -4,7 +4,7 @@ export type RouterIntegrationMode = 'RouterOS API' | 'FreeRADIUS' | 'Hybrid';
 export type RouterStatus = 'Online' | 'Offline' | 'Syncing';
 export type VoucherStatus = 'Unused' | 'Active' | 'Disabled' | 'Expired' | 'Revoked' | 'Archived';
 export type VoucherChannel = 'Available' | 'Online Sales' | 'Walk-in Sales' | 'Free Trial';
-export type PaymentMethod = 'MTN Mobile Money' | 'Airtel Money' | 'Manual Cash';
+export type PaymentMethod = 'MarzPay' | 'Manual Cash';
 export type PaymentStatus = 'Confirmed' | 'Pending' | 'Failed';
 export type SubscriptionStatus = 'Active' | 'Trial' | 'Suspended';
 export type SubscriptionPlan = 'Starter' | 'Growth' | 'Enterprise';
@@ -369,7 +369,7 @@ export interface WithdrawalRecord {
   tenantId: string;
   reference: string;
   destination: string;
-  channel: 'MTN Mobile Money' | 'Airtel Money' | 'Bank Transfer';
+  channel: 'MarzPay' | 'Bank Transfer';
   amountUgx: number;
   status: 'Completed' | 'Pending' | 'Failed';
   provider?: string | null;
